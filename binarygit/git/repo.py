@@ -238,11 +238,12 @@ class GitRepo:
         return self._smudge_lfs(res.stdout, path)
 
     def _smudge_lfs(self, data: bytes, path: str) -> bytes:
-        if data.startswith(_LFS_HEADER) and len(data) < 1024:
-            res = subprocess.run([self.git, "lfs", "smudge", "--", path], cwd=self.root, input=data,
-                                 capture_output=True)
-            if res.returncode == 0:
-                return res.stdout
+        from binarygit.git import lfs
+        if lfs.is_pointer(data):
+            try:
+                return lfs.smudge(data, path, cwd=str(self.root))
+            except GitError:
+                return data      # object not available: callers see the pointer and report it
         return data
 
     def resolve_rev(self, rev: str) -> str:

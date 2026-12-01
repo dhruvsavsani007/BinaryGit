@@ -26,6 +26,7 @@ from pathlib import Path
 
 from binarygit.core.errors import BinaryGitError
 from binarygit.core.registry import find_plugin
+from binarygit.git import lfs
 
 EXIT_OK = 0
 EXIT_CONFLICT = 1
@@ -81,6 +82,21 @@ def merge_driver(base_path: str, ours_path: str, theirs_path: str, repo_path: st
         say(f"cannot read merge inputs for {name}: {exc}")
         return EXIT_ERROR
 
+    # Git LFS: git hands us pointer files - merge the real workbooks instead and
+    # give git a pointer back (the merged content goes into the LFS store)
+    use_lfs = lfs.is_pointer(ours) or lfs.is_pointer(theirs)
+    if use_lfs:
+        try:
+            base = lfs.smudge(base, name) if lfs.is_pointer(base) else base
+            ours = lfs.smudge(ours, name) if lfs.is_pointer(ours) else ours
+            theirs = lfs.smudge(theirs, name) if lfs.is_pointer(theirs) else theirs
+        except BinaryGitError as exc:
+            say(f"{name}: cannot read Git LFS content ({exc}); leaving ours unchanged")
+            return EXIT_ERROR
+
+    def store(data: bytes) -> None:
+        atomic_write(Path(ours_path), lfs.clean(data, name) if use_lfs else data)
+
     plugin = find_plugin(name, ours or theirs)
     try:
         from binarygit.services.settings import load as _load_settings
@@ -101,7 +117,7 @@ def merge_driver(base_path: str, ours_path: str, theirs_path: str, repo_path: st
             try:
                 partial = session.build_output(allow_unresolved=True)
                 if session.validate(partial).ok:
-                    atomic_write(Path(ours_path), partial)
+                    store(partial)
                     report["working_file"] = "partial merge (conflicts default to ours)"
             except Exception as exc:  # noqa: BLE001
                 say(f"{name}: partial output failed ({exc}); leaving ours")
@@ -123,7 +139,11 @@ def merge_driver(base_path: str, ours_path: str, theirs_path: str, repo_path: st
         _write_report(name, report)
         say(f"{name}: merged output failed validation ({'; '.join(validation.errors[:3])}); leaving ours unchanged")
         return EXIT_ERROR
-    atomic_write(Path(ours_path), merged)
+    try:
+        store(merged)
+    except BinaryGitError as exc:
+        say(f"{name}: cannot store the merged workbook in Git LFS ({exc}); leaving ours unchanged")
+        return EXIT_ERROR
     say(f"{name}: merged automatically ({len(session.notes)} change(s) from both sides combined)")
     return EXIT_OK
 
@@ -148,6 +168,12 @@ def textconv(path: str, out=None) -> int:
     except OSError as exc:
         out.write(f"<binarygit: cannot read {path}: {exc}>\n")
         return 0
+    if lfs.is_pointer(data):
+        try:
+            data = lfs.smudge(data, path)
+        except BinaryGitError as exc:
+            out.write(f"<binarygit: Git LFS object not available: {exc}>\n")
+            return 0
     plugin = find_plugin(path, data)
     try:
         text = plugin.textconv(data, path)
