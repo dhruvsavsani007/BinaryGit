@@ -272,6 +272,18 @@ def cmd_install(a) -> int:
     return 0
 
 
+def cmd_pr_report(a) -> int:
+    from binarygit.services.prreport import pr_report
+    from binarygit.services.workspace import open_repo
+    text = pr_report(open_repo(a.repo), a.base, a.head, a.max_rows, not a.no_lint)
+    if a.output:
+        Path(a.output).write_text(text, encoding="utf-8")
+        _out(f"report written to {a.output}")
+    else:
+        sys.stdout.write(text)
+    return 0
+
+
 def cmd_lint(a) -> int:
     from binarygit.services import lint
     rules = set(lint.RULES) - set(a.disable or [])
@@ -394,6 +406,15 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--hook", action="store_true", help="also install a pre-commit hook running 'binarygit lint --staged'")
     s.add_argument("--force", action="store_true", help="replace an existing non-binarygit pre-commit hook")
     s.set_defaults(fn=cmd_install)
+
+    s = sub.add_parser("pr-report", help="Markdown report of workbook changes between two revisions (PR comments)")
+    s.add_argument("--base", required=True, help="e.g. origin/main")
+    s.add_argument("--head", default="HEAD")
+    s.add_argument("--repo", default=".")
+    s.add_argument("--max-rows", type=int, default=50, help="cell changes listed per file")
+    s.add_argument("--no-lint", action="store_true", help="do not include lint findings")
+    s.add_argument("-o", "--output")
+    s.set_defaults(fn=cmd_pr_report)
 
     s = sub.add_parser("lint", help="check workbooks for broken references, errors, hard-coded values")
     s.add_argument("files", nargs="*")
