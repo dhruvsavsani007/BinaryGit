@@ -158,7 +158,7 @@ def _align(old_sigs: list, new_sigs: list) -> AxisMap:
     return m
 
 
-def align_sheets(old_cells: dict, new_cells: dict) -> tuple[AxisMap, AxisMap]:
+def align_sheets(old_cells: dict, new_cells: dict, sig_cache: dict | None = None) -> tuple[AxisMap, AxisMap]:
     """Return (row_map, col_map) mapping old coordinates to new ones."""
     n_old_r = max((r for r, _ in old_cells), default=0)
     n_new_r = max((r for r, _ in new_cells), default=0)
@@ -166,7 +166,11 @@ def align_sheets(old_cells: dict, new_cells: dict) -> tuple[AxisMap, AxisMap]:
     n_new_c = max((c for _, c in new_cells), default=0)
     if n_old_r == 0 or n_new_r == 0:
         return AxisMap.identity(n_old_r, n_new_r), AxisMap.identity(n_old_c, n_new_c)
-    osig = {k: _cell_sig(c) for k, c in old_cells.items()}
+    osig = sig_cache.get(id(old_cells)) if sig_cache is not None else None
+    if osig is None:
+        osig = {k: _cell_sig(c) for k, c in old_cells.items()}
+        if sig_cache is not None:
+            sig_cache[id(old_cells)] = osig
     nsig = {k: _cell_sig(c) for k, c in new_cells.items()}
 
     def row_sigs(sig, nr, nc, cmap=None):

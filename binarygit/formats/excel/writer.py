@@ -226,13 +226,15 @@ class _Writer:
         osh = out.ours_sheet
         if osh is None or out.template is not osh:
             return True
+        if out.untouched:
+            return False
         if out.kind != "worksheet":
             return False
         if set(out.cells) != set(osh.cells):
             return True
         for k, c in out.cells.items():
             oc = osh.cells[k]
-            if getattr(c, "origin", "o") != "o" or c.content_key() != oc.content_key() \
+            if (c.origin or "o") != "o" or c.content_key() != oc.content_key() \
                     or c.style_key() != oc.style_key():
                 return True
             if c.formula is not None and self.s.to_output(c.formula, "o", out.key) != c.formula:
@@ -443,7 +445,7 @@ class _Writer:
         return out
 
     def _cell_xml(self, c: Cell, out: OutSheet, nsmap: dict, pre: str) -> str:
-        origin = getattr(c, "origin", "o")
+        origin = (c.origin or "o")
         attrs = [f'r="{a1(c.row, c.col)}"']
         style = self.map_style(c.style_src or c.src, c.style)
         if style:

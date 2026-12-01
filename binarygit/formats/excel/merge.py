@@ -73,16 +73,22 @@ class OutSheet:
     autofilter: tuple | None = None      # (element, source workbook) or None
     removed: bool = False
     name_origin: str = "o"
+    untouched: bool = False          # identical in base/ours/theirs: written back byte-for-byte
 
-    def assign_from(self, s: Sheet, origin: str) -> None:
-        """Replace all content with a whole sheet from one side."""
+    def assign_from(self, s: Sheet, origin: str, share: bool = False) -> None:
+        """Replace all content with a whole sheet from one side.  ``share``
+        reuses ours' parsed cells without copying (untouched sheets)."""
         self.template = s
         self.kind = s.kind
-        self.cells = {}
-        for k, c in s.cells.items():
-            cc = c.clone()
-            cc.origin = origin  # type: ignore[attr-defined]
-            self.cells[k] = cc
+        self.untouched = share
+        if share:
+            self.cells = dict(s.cells)
+        else:
+            self.cells = {}
+            for k, c in s.cells.items():
+                cc = c.clone()
+                cc.origin = origin
+                self.cells[k] = cc
         self.merged = set(s.merged)
         self.cond = dict(s.cond_formats)
         self.dv = dict(s.validations)
@@ -95,12 +101,12 @@ class OutSheet:
 
 
 def _origin(cell: Cell | None) -> str | None:
-    return getattr(cell, "origin", None) if cell is not None else None
+    return cell.origin if cell is not None else None
 
 
 def _with_origin(cell: Cell, origin: str, **kw) -> Cell:
     c = cell.clone(**kw)
-    c.origin = origin  # type: ignore[attr-defined]
+    c.origin = origin
     return c
 
 
@@ -143,6 +149,8 @@ class ExcelMergeSession(MergeSession):
         self.core_props: dict = dict(ours.core_props)
         self.parts: dict[str, bytes | None] = {}        # opaque part decisions (path -> bytes|None=delete)
         self._proj_cache: dict[tuple, str] = {}
+        self._noop_cache: dict[str, bool] = {}
+        self._sig_cache: dict[int, dict] = {}
         self.renames: dict[str, str] = {}          # theirs part path -> new path
         self.part_ct_src: dict[str, str] = {}      # new path -> theirs path (content type)
         self.part_origin: dict[str, str] = {}
@@ -214,6 +222,12 @@ class ExcelMergeSession(MergeSession):
     def _proj_noop(self, side: str) -> bool:
         """True when projecting base formulas into ``side`` changes nothing
         (no structural maps for that side and no renamed sheets)."""
+        hit = self._noop_cache.get(side)
+        if hit is None:
+            hit = self._noop_cache[side] = self._compute_proj_noop(side)
+        return hit
+
+    def _compute_proj_noop(self, side: str) -> bool:
         if any(not SheetSpace.identity_pair(sp.from_base(side)) for sp in self.space.values()):
             return False
         for key, s in self.side_sheet["b"].items():
@@ -291,8 +305,8 @@ class ExcelMergeSession(MergeSession):
         aligned: dict[str, tuple] = {}
         for key, bs, os_, ts in triples:
             if bs is not None and os_ is not None and ts is not None and bs.kind == "worksheet":
-                rm_o, cm_o = align_sheets(bs.cells, os_.cells)
-                rm_t, cm_t = align_sheets(bs.cells, ts.cells)
+                rm_o, cm_o = align_sheets(bs.cells, os_.cells, self._sig_cache)
+                rm_t, cm_t = align_sheets(bs.cells, ts.cells, self._sig_cache)
                 so = not (rm_o.is_identity and cm_o.is_identity)
                 st = not (rm_t.is_identity and cm_t.is_identity)
                 conflict = False
@@ -376,6 +390,11 @@ class ExcelMergeSession(MergeSession):
             c.apply = lambda ch, mv, out=out: setattr(out, "removed", ch == CHOICE_OURS)
             return
         # present everywhere
+        if self._identical(bs, os_, ts):
+            out = OutSheet(key=key, name=os_.name, state=os_.state, template=os_, ours_sheet=os_, kind=os_.kind)
+            out.assign_from(os_, "o", share=True)
+            self.sheets[key] = out
+            return
         if bs.kind != "worksheet":
             out = self._new_out(key, os_, "o", os_)
             sk = self._three(bs.skeleton, os_.skeleton, ts.skeleton)
@@ -416,6 +435,31 @@ class ExcelMergeSession(MergeSession):
                               description=f"Sheet '{bs.name}' visibility changed differently",
                               base=bs.state, ours=os_.state, theirs=ts.state)
             c.apply = lambda ch, mv, out=out, o=os_.state, t=ts.state: setattr(out, "state", o if ch == "ours" else t)
+
+    def _identical(self, bs: Sheet, os_: Sheet, ts: Sheet) -> bool:
+        """Byte-identical in all three versions (same sheet XML, relationships,
+        name, visibility, and the shared strings / styles it refers to)."""
+        if not (bs.raw == os_.raw == ts.raw and bs.rels == os_.rels == ts.rels
+                and bs.name == os_.name == ts.name and bs.state == os_.state == ts.state):
+            return False
+        key = "parts"
+        if key not in self._noop_cache:
+            def part(wb, name):
+                return wb.package.get(name) if name else None
+            self._noop_cache[key] = (
+                part(self.b, self.b.sst_part) == part(self.o, self.o.sst_part) == part(self.t, self.t.sst_part)
+                and part(self.b, self.b.styles_part) == part(self.o, self.o.styles_part) == part(self.t, self.t.styles_part))
+        if not self._noop_cache[key]:
+            return False
+        # its formulas may still point at sheets whose rows/columns moved or that
+        # were renamed - then they must be rewritten, so the sheet is not untouched
+        if "moved" not in self._noop_cache:
+            renamed = any(self.side_name(side, k) not in (None, s.name)
+                          for k, s in self.side_sheet["b"].items() for side in ("o", "t"))
+            self._noop_cache["moved"] = bool(self.space) or renamed
+        if self._noop_cache["moved"] and any(c.formula is not None for c in os_.cells.values()):
+            return False
+        return True
 
     def _sheet_same(self, a: Sheet, b: Sheet) -> bool:
         if a.kind != b.kind:
@@ -843,8 +887,16 @@ class ExcelMergeSession(MergeSession):
             if scell is None:
                 return None
             c = Cell(pos[0], pos[1], style=scell.style, src=scell.src, style_src=scell.style_src or scell.src)
-            c.origin = corigin  # type: ignore[attr-defined]
+            c.origin = corigin
             return c
+        same_style = scell is content or (scell is not None and scell.style == content.style
+                                            and (scell.style_src or scell.src) is (content.style_src or content.src))
+        if same_style and (content.row, content.col) == pos:
+            # unchanged position and formatting: share the parsed cell (no copy);
+            # conflict appliers copy before they modify a cell
+            if corigin != "o":
+                content.origin = corigin
+            return content
         c = _with_origin(content, corigin, row=pos[0], col=pos[1])
         if scell is None:
             c.style, c.style_src = 0, self.o
@@ -861,7 +913,7 @@ class ExcelMergeSession(MergeSession):
                 c = Cell(pos[0], pos[1], value=val, vtype=vtype, formula=form,
                          fkind="normal" if form is not None else None, src=self.o)
                 c.vraw = None
-                c.origin = "m"  # type: ignore[attr-defined]
+                c.origin = "m"
                 if style_cell is not None:
                     c.style, c.style_src = style_cell.style, style_cell.style_src or style_cell.src
                 if c.has_content or (style_cell is not None):
@@ -888,6 +940,9 @@ class ExcelMergeSession(MergeSession):
                 if new is not None:
                     out.cells[pos] = new
                 return
+            cur = cur.clone()          # never modify a (possibly shared) parsed cell
+            cur.origin = (out.cells[pos].origin or "o")
+            out.cells[pos] = cur
             if scell is None:
                 cur.style, cur.style_src = 0, self.o
             else:

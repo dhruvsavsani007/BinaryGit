@@ -17,14 +17,19 @@ from __future__ import annotations
 import hashlib
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
-from typing import Any
+from types import MappingProxyType
+from typing import Any, Mapping
 
 from binarygit.core.opc import Package
 from binarygit.formats.excel.refs import ref as a1
 from binarygit.formats.excel.styles import StyleSheet
 
 
-@dataclass
+# one shared, read-only empty mapping instead of two empty dicts per cell
+EMPTY: Mapping = MappingProxyType({})
+
+
+@dataclass(slots=True)
 class Cell:
     row: int
     col: int
@@ -33,12 +38,13 @@ class Cell:
     vraw: str | None = None        # raw <v> text (numbers are written back verbatim)
     formula: str | None = None     # formula text without leading '='
     fkind: str | None = None       # normal|array|dataTable|shared(expanded)
-    fattrs: dict = field(default_factory=dict)   # attributes of <f> for array/dataTable
+    fattrs: Mapping = EMPTY       # attributes of <f> for array/dataTable (shared read-only {} by default)
     rich: ET.Element | None = None               # <si>/<is> element when rich text
     style: int = 0                 # index into src workbook's cellXfs
-    extra: dict = field(default_factory=dict)    # cm / vm / ph attributes
+    extra: Mapping = EMPTY        # cm / vm / ph attributes (shared read-only {} by default)
     src: Any = None                # owning Workbook (content)
     style_src: Any = None          # owning Workbook (style) - differs after facet merge
+    origin: str | None = None      # merge output only: o|t|b|m (None = ours)
 
     @property
     def ref(self) -> str:
@@ -86,8 +92,9 @@ class Cell:
 
     def clone(self, **kw) -> "Cell":
         c = Cell(self.row, self.col, self.value, self.vtype, self.vraw, self.formula, self.fkind,
-                 dict(self.fattrs), self.rich, self.style, dict(self.extra), self.src,
-                 self.style_src)
+                 dict(self.fattrs) if self.fattrs else EMPTY, self.rich, self.style,
+                 dict(self.extra) if self.extra else EMPTY, self.src,
+                 self.style_src, self.origin)
         for k, v in kw.items():
             setattr(c, k, v)
         return c

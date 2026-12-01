@@ -5,17 +5,19 @@ binary part)."""
 
 from __future__ import annotations
 
+import io
 import json
 import re
 import xml.etree.ElementTree as ET
 
-from binarygit.core.errors import CorruptFileError, UnsupportedFormatError
+from binarygit.core.errors import CorruptFileError, UnsafeArchiveError, UnsupportedFormatError
 from binarygit.core.opc import Package, parse_rels
-from binarygit.core.xmlutil import canon, decode_ooxml_text, local, parse_xml, splice_children
+from binarygit.core.xmlutil import (_DTD_RE, canon, decode_ooxml_text, local, normalize_encoding, parse_xml,
+                                    root_nsmap, root_start_tag, splice_children)
 from binarygit.formats.excel import formula as fx
-from binarygit.formats.excel.model import (Cell, DefinedName, Hyperlink, RuleSet, Sheet, TableInfo, Workbook,
+from binarygit.formats.excel.model import (EMPTY, Cell, DefinedName, Hyperlink, RuleSet, Sheet, TableInfo, Workbook,
                                            sha1)
-from binarygit.formats.excel.refs import parse_ref
+from binarygit.formats.excel.refs import col_index, parse_ref
 from binarygit.formats.excel.styles import StyleSheet
 
 NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
@@ -219,84 +221,88 @@ def _scan_parts(wb: Workbook) -> None:
     wb.features = feats
 
 
+def _main_ns(data: bytes) -> str:
+    """'{uri}' of the root element (transitional or strict SpreadsheetML)."""
+    s, e = root_start_tag(data)
+    name = data[s + 1:e].split(None, 1)[0].rstrip(b">/").decode()
+    prefix = name.split(":", 1)[0] if ":" in name else ""
+    for uri, p in root_nsmap(data).items():
+        if p == prefix:
+            return "{" + uri + "}"
+    return ""
+
+
+_SHEETDATA_RE = re.compile(rb"<((?:[\w.-]+:)?)sheetData\b")
+
+
+def _without_sheetdata(data: bytes) -> bytes:
+    """The worksheet XML with <sheetData> cut out by a byte search (it is by
+    far the largest element and irrelevant for the layout fingerprint)."""
+    m = _SHEETDATA_RE.search(data)
+    if not m:
+        return data
+    close = b"</" + m.group(1) + b"sheetData>"
+    end = data.find(close, m.end())
+    if end < 0:
+        tag_end = data.find(b">", m.end())
+        if tag_end > 0 and data[tag_end - 1:tag_end] == b"/":
+            return data[:m.start()] + data[tag_end + 1:]
+        return data
+    return data[:m.start()] + data[end + len(close):]
+
+
 def _parse_worksheet(wb: Workbook, s: Sheet) -> None:
+    """Streaming parse: each row is processed when it closes and then cleared,
+    so memory does not grow with the whole sheet tree; only "end" events are
+    requested to keep the per-element overhead low."""
     pkg = wb.package
-    root = parse_xml(s.raw, s.part or s.name)
+    data = normalize_encoding(s.raw)
+    if _DTD_RE.search(data):
+        raise UnsafeArchiveError(f"XML part '{s.part}' contains a DTD/entity declaration; refusing to parse it")
+    ns = _main_ns(data)
+    t_row, t_c, t_sd = ns + "row", ns + "c", ns + "sheetData"
+    tags = (ns + "v", ns + "f", ns + "is")
     sst = wb.sst
     shared: dict[str, tuple[str, int, int]] = {}
-    for el in root:
-        ln = local(el.tag)
-        if ln == "sheetData":
-            cur_row = 0
-            for row in el:
-                if local(row.tag) != "row":
-                    continue
-                r_attr = row.get("r")
-                cur_row = int(r_attr) if r_attr else cur_row + 1
-                attrs = {k: v for k, v in row.attrib.items() if k not in ("r", "spans")}
+    cells = s.cells
+    cur_row = 0
+    root = None
+    try:
+        for _ev, el in ET.iterparse(io.BytesIO(data), events=("end",)):
+            if el.tag != t_row:
+                root = el
+                continue
+            a = el.attrib
+            r_attr = a.get("r")
+            cur_row = int(r_attr) if r_attr else cur_row + 1
+            row_str = str(cur_row)
+            if len(a) > (1 if r_attr else 0):
+                attrs = {k: v for k, v in a.items() if k != "r" and k != "spans"}
                 if attrs:
                     s.rows[cur_row] = attrs
-                cur_col = 0
-                for c in row:
-                    if local(c.tag) != "c":
-                        continue
-                    ref_attr = c.get("r")
-                    if ref_attr:
-                        rr, cc = parse_ref(ref_attr)
+            cur_col = 0
+            for c in el:
+                if c.tag != t_c:
+                    continue
+                ref = c.get("r")
+                if ref:
+                    letters = ref[: -len(row_str)] if ref.endswith(row_str) else ""
+                    if letters.isalpha():
+                        rr, cc = cur_row, col_index(letters)
                     else:
-                        rr, cc = cur_row, cur_col + 1
-                    cur_col = cc
-                    cell = _parse_cell(c, rr, cc, sst, shared, wb)
-                    s.cells[(rr, cc)] = cell
-        elif ln == "cols":
-            for col in el:
-                if local(col.tag) != "col":
-                    continue
-                try:
-                    lo, hi = int(col.get("min", "0")), int(col.get("max", "0"))
-                except ValueError:
-                    continue
-                attrs = {k: v for k, v in col.attrib.items() if k not in ("min", "max")}
-                if hi - lo > 16384:
-                    continue
-                for i in range(lo, hi + 1):
-                    s.cols[i] = dict(attrs)
-        elif ln == "mergeCells":
-            for m in el:
-                if m.get("ref"):
-                    s.merged.add(m.get("ref"))
-        elif ln == "hyperlinks":
-            rels = {r.id: r for r in parse_rels(s.rels, "sheet rels")} if s.rels else {}
-            for h in el:
-                if local(h.tag) != "hyperlink" or not h.get("ref"):
-                    continue
-                rid = h.get(f"{{{NS_R}}}id")
-                url = rels[rid].target if rid in rels else None
-                attrs = {k: v for k, v in h.attrib.items() if k != "ref" and not k.startswith("{")}
-                s.hyperlinks[h.get("ref")] = Hyperlink(h.get("ref"), url, attrs)
-        elif ln == "autoFilter":
-            s.autofilter = el
-        elif ln == "sheetProtection":
-            s.protection = dict(el.attrib)
-        elif ln == "conditionalFormatting":
-            sq = el.get("sqref", "")
-            if sq in s.cond_formats:   # several blocks with the same range: combine
-                prev = s.cond_formats[sq]
-                for rule in list(el):
-                    prev.elem.append(rule)
-                prev.sig, prev.desc = cf_signature(prev.elem, wb)
-            else:
-                sig, desc = cf_signature(el, wb)
-                s.cond_formats[sq] = RuleSet(sq, sig, desc, el, wb)
-        elif ln == "dataValidations":
-            s.dv_attrs = {k: v for k, v in el.attrib.items() if k != "count"}
-            for dv in el:
-                if local(dv.tag) != "dataValidation":
-                    continue
-                sq = dv.get("sqref", "")
-                sig, desc = dv_signature(dv)
-                s.validations[sq] = RuleSet(sq, sig, desc, dv, wb)
-    skel = splice_children(s.raw, {k: [] for k in SHEET_MODELLED + SHEET_VOLATILE}, WORKSHEET_ORDER)
+                        rr, cc = parse_ref(ref)
+                else:
+                    rr, cc = cur_row, cur_col + 1
+                cur_col = cc
+                cells[(rr, cc)] = _parse_cell(c, rr, cc, sst, shared, wb, tags)
+            el.clear()
+    except ET.ParseError as exc:
+        raise CorruptFileError(f"Malformed XML in part '{s.part}': {exc}") from exc
+    if root is not None:
+        for el in root:
+            if el.tag != t_sd:
+                _parse_sheet_child(el, local(el.tag), s, wb)
+    skel = splice_children(_without_sheetdata(data), {k: [] for k in SHEET_MODELLED + SHEET_VOLATILE}, WORKSHEET_ORDER)
     s.skeleton = sha1(skel + rels_signature(s.rels))
 
     # tables
@@ -317,6 +323,58 @@ def _parse_worksheet(wb: Workbook, s: Sheet) -> None:
                         style = ch.get("name")
                 s.tables.append(TableInfo(troot.get("displayName") or troot.get("name", ""),
                                           troot.get("ref", ""), cols, style, tpart))
+
+
+def _parse_sheet_child(el: ET.Element, ln: str, s: Sheet, wb: Workbook) -> None:
+    """Top-level worksheet elements other than sheetData."""
+    if ln == "cols":
+        for col in el:
+            if local(col.tag) != "col":
+                continue
+            try:
+                lo, hi = int(col.get("min", "0")), int(col.get("max", "0"))
+            except ValueError:
+                continue
+            attrs = {k: v for k, v in col.attrib.items() if k not in ("min", "max")}
+            if hi - lo > 16384:
+                continue
+            for i in range(lo, hi + 1):
+                s.cols[i] = dict(attrs)
+    elif ln == "mergeCells":
+        for m in el:
+            if m.get("ref"):
+                s.merged.add(m.get("ref"))
+    elif ln == "hyperlinks":
+        rels = {r.id: r for r in parse_rels(s.rels, "sheet rels")} if s.rels else {}
+        for h in el:
+            if local(h.tag) != "hyperlink" or not h.get("ref"):
+                continue
+            rid = h.get(f"{{{NS_R}}}id")
+            url = rels[rid].target if rid in rels else None
+            attrs = {k: v for k, v in h.attrib.items() if k != "ref" and not k.startswith("{")}
+            s.hyperlinks[h.get("ref")] = Hyperlink(h.get("ref"), url, attrs)
+    elif ln == "autoFilter":
+        s.autofilter = el
+    elif ln == "sheetProtection":
+        s.protection = dict(el.attrib)
+    elif ln == "conditionalFormatting":
+        sq = el.get("sqref", "")
+        if sq in s.cond_formats:   # several blocks with the same range: combine
+            prev = s.cond_formats[sq]
+            for rule in list(el):
+                prev.elem.append(rule)
+            prev.sig, prev.desc = cf_signature(prev.elem, wb)
+        else:
+            sig, desc = cf_signature(el, wb)
+            s.cond_formats[sq] = RuleSet(sq, sig, desc, el, wb)
+    elif ln == "dataValidations":
+        s.dv_attrs = {k: v for k, v in el.attrib.items() if k != "count"}
+        for dv in el:
+            if local(dv.tag) != "dataValidation":
+                continue
+            sq = dv.get("sqref", "")
+            sig, desc = dv_signature(dv)
+            s.validations[sq] = RuleSet(sq, sig, desc, dv, wb)
 
 
 def rels_signature(rels: bytes | None) -> bytes:
@@ -360,25 +418,38 @@ def dv_signature(dv: ET.Element) -> tuple[str, str]:
     return sig, desc.strip()
 
 
-def _parse_cell(c: ET.Element, row: int, col: int, sst, shared, wb: Workbook) -> Cell:
-    t = c.get("t", "n")
+def _parse_cell(c: ET.Element, row: int, col: int, sst, shared, wb: Workbook,
+                tags: tuple[str, str, str] | None = None) -> Cell:
+    a = c.attrib
+    t = a.get("t", "n")
+    s_attr = a.get("s")
     try:
-        style = int(c.get("s", "0"))
+        style = int(s_attr) if s_attr else 0
     except ValueError:
         style = 0
     cell = Cell(row, col, style=style, src=wb)
-    for k in ("cm", "vm", "ph"):
-        if k in c.attrib:
-            cell.extra[k] = c.get(k)
+    if len(a) > 3 or ("cm" in a or "vm" in a or "ph" in a):
+        cell.extra = {k: a[k] for k in ("cm", "vm", "ph") if k in a} or EMPTY
     v_el = f_el = is_el = None
-    for ch in c:
-        ln = local(ch.tag)
-        if ln == "v":
-            v_el = ch
-        elif ln == "f":
-            f_el = ch
-        elif ln == "is":
-            is_el = ch
+    if tags is None:
+        for ch in c:
+            ln = local(ch.tag)
+            if ln == "v":
+                v_el = ch
+            elif ln == "f":
+                f_el = ch
+            elif ln == "is":
+                is_el = ch
+    else:
+        tv, tf, ti = tags
+        for ch in c:
+            tag = ch.tag
+            if tag == tv:
+                v_el = ch
+            elif tag == tf:
+                f_el = ch
+            elif tag == ti:
+                is_el = ch
     if f_el is not None:
         ftype = f_el.get("t", "normal")
         text = f_el.text
@@ -397,7 +468,10 @@ def _parse_cell(c: ET.Element, row: int, col: int, sst, shared, wb: Workbook) ->
             if ftype in ("array", "dataTable"):
                 cell.fattrs = {k: v for k, v in f_el.attrib.items()}
     vtext = v_el.text if v_el is not None else None
-    if t == "s":
+    if t == "n":
+        if vtext is not None and vtext != "":
+            cell.value, cell.vtype, cell.vraw = _num(vtext), "number", vtext
+    elif t == "s":
         try:
             txt, rich = sst[int(vtext)]
         except (TypeError, ValueError, IndexError):

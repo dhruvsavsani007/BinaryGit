@@ -463,7 +463,7 @@ def session_result(sid: str, name: str | None = None):
     if out is not None:
         for (r, c), cell in list(out.cells.items())[:60000]:
             v = cell.to_view()
-            origin = getattr(cell, "origin", "o")
+            origin = (cell.origin or "o")
             if cell.formula is not None:
                 v["f"] = "=" + (s.to_output(cell.formula, origin, out.key) or "")
             v["o"] = origin
