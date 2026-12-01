@@ -80,7 +80,7 @@ The first matching rule wins. Conflict categories:
 
 `cell_value`, `formula`, `format`, `structure`, `sheet_delete_modify`,
 `sheet_rename`, `sheet_add_add`, `sheet_order`, `sheet_visibility`,
-`sheet_objects`, `merged_cells`, `conditional_format`, `data_validation`,
+`sheet_objects`, `merged_cells`, `conditional_format`, `data_validation`, `hyperlink`, `autofilter`,
 `row_col`, `protection`, `defined_name`, `workbook_metadata`, `part`,
 `unsupported`, `binary`.
 
@@ -98,6 +98,9 @@ binarygit merge base.xlsx mine.xlsx theirs.xlsx -o merged.xlsx --rules rules.jso
 | Same cell: value on one side, formatting on the other | Merged (both applied) |
 | Same cell, same new value on both sides | Merged |
 | Rows/columns inserted or deleted on one side, cells edited on the other | Merged; edits are moved and their formula references adjusted |
+| Rows/columns inserted or deleted on *both* sides, at different places | Merged into one layout; every edit, formula, named range, conditional format, validation, merged range, hyperlink, autofilter and table range is moved accordingly |
+| Hyperlinks added on both sides (different cells) | Merged |
+| Charts/images added on both sides (even with the same internal file names) | Both kept |
 | Sheet renamed on one side, formulas referencing it added on the other | Merged; formulas rewritten to the new name |
 | Sheet added on one side / deleted (unmodified) on the other | Merged |
 | Sheet added on both sides with the same name | Contents merged cell by cell |
@@ -105,7 +108,7 @@ binarygit merge base.xlsx mine.xlsx theirs.xlsx -o merged.xlsx --rules rules.jso
 | Chart/image/macro changed on one side only | Merged (part taken from that side) |
 | Same cell changed differently | **Conflict** |
 | Row deleted on one side, cell in it modified on the other | **Conflict** |
-| Rows/columns inserted/deleted differently on both sides of one sheet | **Conflict** (choose a whole sheet) |
+| Rows/columns inserted at the same place on both sides with different content | **Conflict** (choose a whole sheet) |
 | Sheet deleted on one side, modified on the other | **Conflict** |
 | Sheet renamed differently / reordered differently | **Conflict** |
 | Same binary part (e.g. macros) changed on both sides | **Conflict** |

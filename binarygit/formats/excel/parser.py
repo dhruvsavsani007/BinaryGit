@@ -10,10 +10,10 @@ import re
 import xml.etree.ElementTree as ET
 
 from binarygit.core.errors import CorruptFileError, UnsupportedFormatError
-from binarygit.core.opc import Package
+from binarygit.core.opc import Package, parse_rels
 from binarygit.core.xmlutil import canon, decode_ooxml_text, local, parse_xml, splice_children
 from binarygit.formats.excel import formula as fx
-from binarygit.formats.excel.model import (Cell, DefinedName, RuleSet, Sheet, TableInfo, Workbook,
+from binarygit.formats.excel.model import (Cell, DefinedName, Hyperlink, RuleSet, Sheet, TableInfo, Workbook,
                                            sha1)
 from binarygit.formats.excel.refs import parse_ref
 from binarygit.formats.excel.styles import StyleSheet
@@ -38,7 +38,7 @@ WORKBOOK_ORDER = [
     "fileRecoveryPr", "webPublishObjects", "extLst",
 ]
 # elements we model (and regenerate) - everything else is "skeleton"
-SHEET_MODELLED = ["dimension", "cols", "sheetData", "sheetProtection", "mergeCells",
+SHEET_MODELLED = ["dimension", "cols", "sheetData", "sheetProtection", "mergeCells", "hyperlinks", "autoFilter",
                   "conditionalFormatting", "dataValidations"]
 SHEET_VOLATILE = ["sheetViews"]          # selection / scroll position: ignored
 WB_MODELLED = ["workbookPr", "workbookProtection", "sheets", "definedNames", "calcPr"]
@@ -265,6 +265,17 @@ def _parse_worksheet(wb: Workbook, s: Sheet) -> None:
             for m in el:
                 if m.get("ref"):
                     s.merged.add(m.get("ref"))
+        elif ln == "hyperlinks":
+            rels = {r.id: r for r in parse_rels(s.rels, "sheet rels")} if s.rels else {}
+            for h in el:
+                if local(h.tag) != "hyperlink" or not h.get("ref"):
+                    continue
+                rid = h.get(f"{{{NS_R}}}id")
+                url = rels[rid].target if rid in rels else None
+                attrs = {k: v for k, v in h.attrib.items() if k != "ref" and not k.startswith("{")}
+                s.hyperlinks[h.get("ref")] = Hyperlink(h.get("ref"), url, attrs)
+        elif ln == "autoFilter":
+            s.autofilter = el
         elif ln == "sheetProtection":
             s.protection = dict(el.attrib)
         elif ln == "conditionalFormatting":
@@ -286,7 +297,7 @@ def _parse_worksheet(wb: Workbook, s: Sheet) -> None:
                 sig, desc = dv_signature(dv)
                 s.validations[sq] = RuleSet(sq, sig, desc, dv, wb)
     skel = splice_children(s.raw, {k: [] for k in SHEET_MODELLED + SHEET_VOLATILE}, WORKSHEET_ORDER)
-    s.skeleton = sha1(skel + (s.rels or b""))
+    s.skeleton = sha1(skel + rels_signature(s.rels))
 
     # tables
     if s.part:
@@ -306,6 +317,15 @@ def _parse_worksheet(wb: Workbook, s: Sheet) -> None:
                         style = ch.get("name")
                 s.tables.append(TableInfo(troot.get("displayName") or troot.get("name", ""),
                                           troot.get("ref", ""), cols, style, tpart))
+
+
+def rels_signature(rels: bytes | None) -> bytes:
+    """Sheet relationships minus hyperlinks (those are modelled separately)."""
+    if not rels:
+        return b""
+    items = sorted((r.id, r.type, r.target, r.mode) for r in parse_rels(rels, "sheet rels")
+                   if r.short_type != "hyperlink")
+    return json.dumps(items).encode() if items else b""
 
 
 def cf_signature(el: ET.Element, wb: Workbook) -> tuple[str, str]:

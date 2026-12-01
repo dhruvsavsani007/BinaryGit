@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from binarygit.core.model import (CAT_ADDED, CAT_DELETED, CAT_FORMAT, CAT_FORMULA, CAT_METADATA,
                                   CAT_MODIFIED, CAT_STRUCTURE, Change, FileDiff)
+from binarygit.core.xmlutil import canon
 from binarygit.formats.excel import formula as fx
 from binarygit.formats.excel.align import AxisMap, align_sheets
 from binarygit.formats.excel.model import Cell, Sheet, Workbook
@@ -348,6 +349,14 @@ def _diff_sheet(fd: FileDiff, o: Sheet | None, n: Sheet | None, opts: dict) -> d
                     fd.add(Change("table", CAT_MODIFIED, "sheet", name, b.ref, {"ref": a.ref, "columns": a.columns, "style": a.style},
                                   {"ref": b.ref, "columns": b.columns, "style": b.style}, {"table": t},
                                   f"{name}: table {t} changed"))
+            _keyed_diff(fd, name, o.hyperlinks, n.hyperlinks, "hyperlink", "hyperlink")
+            if canon(o.autofilter) != canon(n.autofilter):
+                oref = o.autofilter.get("ref") if o.autofilter is not None else None
+                nref = n.autofilter.get("ref") if n.autofilter is not None else None
+                action = "added" if oref is None and o.autofilter is None else (
+                    "removed" if n.autofilter is None else "changed")
+                fd.add(Change("autofilter", CAT_METADATA, "sheet", name, nref or oref, oref, nref, {"action": action},
+                              f"{name}: autofilter {action}" + (f" ({nref})" if nref else "")))
             if o.skeleton != n.skeleton and identity is not None:
                 fd.add(Change("sheet_objects", CAT_METADATA, "sheet", name, None, None, None, {},
                               f"{name}: sheet layout/objects changed (drawings, hyperlinks, page setup, filters or extensions)"))

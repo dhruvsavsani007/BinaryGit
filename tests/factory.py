@@ -216,6 +216,18 @@ def _excel_shift(wb, sheet: str, rmap, cmap) -> None:
             if new:
                 cfl.add(new, rule)
     ws.conditional_formatting = cfl
+    # hyperlinks stay attached to their (moved) cells
+    for row in ws.iter_rows():
+        for c in row:
+            if c.hyperlink is not None:
+                c.hyperlink.ref = c.coordinate
+    # autofilter and tables
+    if ws.auto_filter.ref:
+        ws.auto_filter.ref = rng(ws.auto_filter.ref) or None
+    for tab in ws.tables.values():
+        tab.ref = rng(tab.ref)
+        if tab.autoFilter is not None and tab.autoFilter.ref:
+            tab.autoFilter.ref = rng(tab.autoFilter.ref)
     # data validations
     for dv in ws.data_validations.dataValidation:
         dv.sqref = rng(dv.sqref)

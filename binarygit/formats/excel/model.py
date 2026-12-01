@@ -104,6 +104,26 @@ class RuleSet:
 
 
 @dataclass
+class Hyperlink:
+    """A cell hyperlink.  External targets are resolved from the sheet's
+    relationships so the link no longer depends on relationship ids."""
+    ref: str
+    url: str | None                    # external target (None for in-workbook links)
+    attrs: dict = field(default_factory=dict)   # location / display / tooltip ... (no ref, no r:id)
+
+    @property
+    def sig(self) -> str:
+        return repr((self.url, sorted(self.attrs.items())))
+
+    @property
+    def desc(self) -> str:
+        return self.url or self.attrs.get("location", "") or self.attrs.get("display", "")
+
+    def moved(self, ref: str) -> "Hyperlink":
+        return Hyperlink(ref, self.url, dict(self.attrs))
+
+
+@dataclass
 class TableInfo:
     name: str
     ref: str
@@ -132,6 +152,8 @@ class Sheet:
     cols: dict[int, dict] = field(default_factory=dict)     # per-column attrs
     protection: dict | None = None
     tables: list[TableInfo] = field(default_factory=list)
+    hyperlinks: dict[str, Hyperlink] = field(default_factory=dict)
+    autofilter: ET.Element | None = None
     raw: bytes = b""
     skeleton: str = ""          # hash of the sheet XML minus modelled elements
     rels: bytes | None = None

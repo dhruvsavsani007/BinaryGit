@@ -232,9 +232,11 @@ merge(base, ours, theirs):
        exact name -> else sheetId + content similarity (>= 50% Jaccard) => rename
      build triples (key, base?, ours?, theirs?); sheets added on both sides with the same
      name are paired against an empty base sheet
-  3. for each worksheet triple: align rows/cols base->ours and base->theirs
-       both sides structural and different -> sheet-level "structure" conflict
-       one side structural                 -> that side (T) defines the output coordinates
+  3. for each worksheet triple: align rows/cols base->ours and base->theirs and build a combined
+     output layout per axis (like a three-way line merge: base rows in order, each side's inserted
+     rows in the gap where they were inserted, deletions from either side applied). Every version
+     gets its own map into the output; insertions at the same gap conflict unless identical
+     (formats/excel/space.py)
   4. for each triple:
        existence:  deleted+unchanged -> delete; deleted+modified -> sheet_delete_modify conflict
        name/state: scalar three-way
@@ -300,10 +302,10 @@ auto-committed.
 
 | Area | Limitation | Behaviour |
 |---|---|---|
-| openpyxl-free writing | Only modelled sheet elements are merged at element level | Unmodelled sheet content (drawings anchors, hyperlinks, autofilter, page setup, x14 extensions) is merged as a whole per sheet ("skeleton"); both sides changed -> `sheet_objects` conflict |
-| Part paths | Parts are matched by path | Files saved by Excel keep stable part names. Tools that renumber parts on save (e.g. openpyxl) can turn independent additions into `part` conflicts |
-| Tables | Table parts merge at part level | A table resized by one side while the other side inserted rows is not re-anchored |
-| Structure | Only one side may insert/delete rows/columns in a given sheet | Both sides -> one `structure` conflict for that sheet (choose a whole sheet) |
+| openpyxl-free writing | Only modelled sheet elements are merged at element level | Unmodelled sheet content (drawing anchors, page setup, x14 extensions) is merged as a whole per sheet ("skeleton"); both sides changed -> `sheet_objects` conflict. Hyperlinks and autofilters are modelled individually |
+| Part paths | Parts are matched by path | Parts *added* on both sides at the same path are kept as two parts (theirs renamed, references redirected). An existing part changed on both sides is a `part` conflict |
+| Tables | Table definitions merge as a whole | Ranges move with rows/columns inserted on either side; a table changed in other ways on both sides is a `part` conflict |
+| Structure | Rows/columns inserted at the *same* place on both sides | `structure` conflict for that sheet (choose a whole sheet) unless the insertions are identical. Drawing anchors (charts/images) do not move with rows inserted on the other side |
 | Workbook relationships | External links, pivot caches, connections, VBA project relationships added by theirs | Reported as an `unsupported` conflict (keep ours or take theirs' whole file) |
 | Cached values | Formula results are not recalculated | `fullCalcOnLoad` makes Excel recalculate on open |
 | .xls / .xlsb | No safe binary writer | Value-only diff; merge refused (conflict) |

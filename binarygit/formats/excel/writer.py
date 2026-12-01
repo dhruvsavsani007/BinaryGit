@@ -20,10 +20,11 @@ from binarygit.core.opc import (CT_PART, Package, Rel, build_content_types, buil
                                 parse_rels, part_ext)
 from binarygit.core.xmlutil import (_tag_end, canon, encode_ooxml_text, escape_attr, escape_text, local, parse_xml, replace_root_attrs,
                                     root_nsmap, serialize, splice_children, top_level_spans)
-from binarygit.formats.excel.merge import ExcelMergeSession, OutSheet
-from binarygit.formats.excel.model import Cell, Workbook
+from binarygit.formats.excel.formula import quote_sheet
+from binarygit.formats.excel.merge import FILTER_DB, ExcelMergeSession, OutSheet
+from binarygit.formats.excel.model import Cell, DefinedName, Workbook
 from binarygit.formats.excel.parser import NS, NS_R, RT, WORKBOOK_ORDER, WORKSHEET_ORDER, norm_row_attrs
-from binarygit.formats.excel.refs import ref as a1
+from binarygit.formats.excel.refs import col_letter, parse_range, ref as a1
 from binarygit.formats.excel.styles import StyleImporter, StyleSheet
 
 CT_WORKSHEET = "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"
@@ -163,7 +164,7 @@ class _Writer:
             else:
                 if p not in self.parts:
                     self.order.append(p)
-                    ct = s.t.package.content_type(p)
+                    ct = s.t.package.content_type(s.part_ct_src.get(p, p))
                     if ct:
                         self.extra_ct[p] = ct
                 self.parts[p] = data
@@ -213,12 +214,12 @@ class _Writer:
         return name
 
     @staticmethod
-    def _new_id(used: set[str]) -> str:
+    def _new_id(used: set[str], prefix: str = "rId") -> str:
         i = 1
-        while f"rId{i}" in used:
+        while f"{prefix}{i}" in used:
             i += 1
-        used.add(f"rId{i}")
-        return f"rId{i}"
+        used.add(f"{prefix}{i}")
+        return f"{prefix}{i}"
 
     # ---- sheets -------------------------------------------------------
     def _sheet_dirty(self, out: OutSheet) -> bool:
@@ -248,6 +249,11 @@ class _Writer:
         if {k: norm_row_attrs(v, w) for k, (v, w) in out.cols.items()} != \
                 {k: norm_row_attrs(v, self.o) for k, v in osh.cols.items()}:
             return True
+        if {k: h.sig for k, h in out.hyperlinks.items()} != {k: h.sig for k, h in osh.hyperlinks.items()}:
+            return True
+        af = out.autofilter[0] if out.autofilter else None
+        if canon(af) != canon(osh.autofilter):
+            return True
         return (out.protection or None) != (osh.protection or None)
 
     def _write_sheet(self, out: OutSheet, part: str):
@@ -257,7 +263,7 @@ class _Writer:
             if out.ours_sheet is not None and tmpl is out.ours_sheet:
                 return
             self.parts[part] = tmpl.raw
-            self._set_rels(rels_path, tmpl.rels)
+            self._set_rels(rels_path, self._template_rels(tmpl, part))
             self.any_dirty = True
             return
         if not self._sheet_dirty(out):
@@ -362,11 +368,53 @@ class _Writer:
         else:
             repl["dataValidations"] = []
 
+        # autofilter
+        repl["autoFilter"] = [serialize(out.autofilter[0], nsmap)] if out.autofilter else []
+
+        # hyperlinks: external targets get fresh relationship ids in the sheet's rels
+        tmpl_rels = self._template_rels(tmpl, part)
+        orig_rels = parse_rels(tmpl_rels, rels_path) if tmpl_rels else []
+        rels = [r for r in orig_rels if r.short_type != "hyperlink"]
+        used_ids = {r.id for r in rels}
+        reuse = {}
+        for r in orig_rels:
+            if r.short_type == "hyperlink":
+                reuse.setdefault(r.target, []).append(r.id)
+        if out.hyperlinks:
+            rp = nsmap.get(NS_R)
+            r_decl = ""
+            if not rp:
+                rp, r_decl = "r", f' xmlns:r="{NS_R}"'
+            items = []
+            for ref in sorted(out.hyperlinks, key=_ref_key):
+                h = out.hyperlinks[ref]
+                a = "".join(f' {k}="{escape_attr(v)}"' for k, v in h.attrs.items())
+                if h.url is not None:
+                    free = [x for x in reuse.get(h.url, []) if x not in used_ids]
+                    rid = free[0] if free else self._new_id(used_ids | {r.id for r in orig_rels}, "rIdHl")
+                    used_ids.add(rid)
+                    rels.append(Rel(rid, RT + "hyperlink", h.url, "External"))
+                    a = f' {rp}:id="{rid}"' + a
+                items.append(f'<{pre}hyperlink ref="{escape_attr(ref)}"{a}/>')
+            repl["hyperlinks"] = [f"<{pre}hyperlinks{r_decl}>{''.join(items)}</{pre}hyperlinks>"]
+        else:
+            repl["hyperlinks"] = []
+
         self.parts[part] = splice_children(raw, repl, WORKSHEET_ORDER)
         if part not in self.pkg.parts and part not in self.order:
             self.order.append(part)
-        if out.ours_sheet is None or tmpl is not out.ours_sheet:
-            self._set_rels(rels_path, tmpl.rels)
+        key = lambda r: (r.id, r.type, r.target, r.mode)  # noqa: E731
+        if sorted(map(key, rels)) == sorted(map(key, orig_rels)):
+            self._set_rels(rels_path, tmpl_rels)        # unchanged: keep the original bytes
+        else:
+            self._set_rels(rels_path, build_rels(rels) if rels else None)
+
+    def _template_rels(self, tmpl, out_part: str) -> bytes | None:
+        """The template sheet's relationships; theirs' are redirected to parts
+        that were renamed because both branches added them at the same path."""
+        if tmpl.src is self.s.t and tmpl.rels:
+            return self.s.rewrite_theirs_rels(tmpl.rels, tmpl.part, out_part)
+        return tmpl.rels
 
     def _set_rels(self, rels_path: str, data: bytes | None):
         if data:
@@ -464,7 +512,17 @@ class _Writer:
         # defined names
         index_of = {out.key: i for i, out in enumerate(final)}
         dn_xml = []
-        for (_lname, scope_key), (dn, origin) in sorted(self.s.names.items(), key=lambda kv: (kv[0][0], kv[0][1] or "")):
+        names = dict(self.s.names)
+        for out in final:      # hidden _FilterDatabase name always mirrors the sheet's autofilter
+            if out.autofilter is not None and out.autofilter[0].get("ref"):
+                try:
+                    r1, c1, r2, c2 = parse_range(out.autofilter[0].get("ref"))
+                except ValueError:
+                    continue
+                value = f"{quote_sheet(out.name)}!${col_letter(c1)}${r1}:${col_letter(c2)}${r2}"
+                names[(FILTER_DB, out.key)] = (DefinedName("_xlnm._FilterDatabase", out.name, value,
+                                                           {"hidden": "1"}), "m")
+        for (_lname, scope_key), (dn, origin) in sorted(names.items(), key=lambda kv: (kv[0][0], kv[0][1] or "")):
             attrs = {k: v for k, v in dn.attrs.items() if k not in ("localSheetId", "name")}
             if scope_key is not None:
                 if scope_key not in index_of:
@@ -611,6 +669,11 @@ class _Writer:
                 tct = self.s.t.package.content_type(part) or "application/octet-stream"
                 defaults[ext] = tct
         return build_content_types(defaults, ov_list)
+
+
+def _ref_key(ref: str):
+    from binarygit.formats.excel.refs import cell_sort_key
+    return cell_sort_key(ref.split(":")[0])
 
 
 def _num_text(c: Cell) -> str:

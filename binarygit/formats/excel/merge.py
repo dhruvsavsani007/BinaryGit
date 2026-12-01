@@ -29,22 +29,26 @@ Algorithm (see docs/ARCHITECTURE.md for the long version)
 from __future__ import annotations
 
 import copy
+import re
 
 from dataclasses import dataclass, field
 from typing import Any
 
 from binarygit.core.model import (CHOICE_BASE, CHOICE_MANUAL, CHOICE_OURS, CHOICE_THEIRS, Conflict,
                                   MergeNote, MergeSession, ValidationReport)
+from binarygit.core.opc import Package, build_rels, parse_rels
+from binarygit.core.xmlutil import canon, parse_xml
 from binarygit.formats.excel import formula as fx
 from binarygit.formats.excel.align import AxisMap, align_sheets
 from binarygit.formats.excel.space import SheetSpace, combine_axis
 from binarygit.formats.excel.diff import describe_cell, match_sheets, part_kind
-from binarygit.formats.excel.model import Cell, DefinedName, RuleSet, Sheet, Workbook
+from binarygit.formats.excel.model import Cell, DefinedName, Hyperlink, RuleSet, Sheet, Workbook
 from binarygit.formats.excel.parser import _VOLATILE_CORE, norm_row_attrs
 from binarygit.formats.excel.refs import col_letter, parse_range, range_str, ranges_overlap, ref as a1
 from binarygit.formats.excel.styles import style_delta
 
 MAX_NOTES = 5000
+FILTER_DB = "_xlnm._filterdatabase"
 SIDES = ("o", "t")
 SIDE_NAME = {"o": "ours", "t": "theirs", "b": "base", "m": "manual"}
 
@@ -65,6 +69,8 @@ class OutSheet:
     rows: dict[int, tuple[dict, Workbook]] = field(default_factory=dict)
     cols: dict[int, tuple[dict, Workbook]] = field(default_factory=dict)
     protection: dict | None = None
+    hyperlinks: dict[str, Hyperlink] = field(default_factory=dict)
+    autofilter: tuple | None = None      # (element, source workbook) or None
     removed: bool = False
     name_origin: str = "o"
 
@@ -84,6 +90,8 @@ class OutSheet:
         self.rows = {k: (v, s.src) for k, v in s.rows.items()}
         self.cols = {k: (v, s.src) for k, v in s.cols.items()}
         self.protection = s.protection
+        self.hyperlinks = dict(s.hyperlinks)
+        self.autofilter = (s.autofilter, s.src) if s.autofilter is not None else None
 
 
 def _origin(cell: Cell | None) -> str | None:
@@ -135,6 +143,8 @@ class ExcelMergeSession(MergeSession):
         self.core_props: dict = dict(ours.core_props)
         self.parts: dict[str, bytes | None] = {}        # opaque part decisions (path -> bytes|None=delete)
         self._proj_cache: dict[tuple, str] = {}
+        self.renames: dict[str, str] = {}          # theirs part path -> new path
+        self.part_ct_src: dict[str, str] = {}      # new path -> theirs path (content type)
         self.part_origin: dict[str, str] = {}
         self._note_count = 0
         if ours.has_macros or theirs.has_macros:
@@ -664,6 +674,10 @@ class ExcelMergeSession(MergeSession):
         self._merge_keyed(out, "dv", "data_validation", "data validation",
                           _remap_rules(bs.validations, sp.b2out, "dv"), _remap_rules(os_.validations, sp.o2out, "dv"),
                           _remap_rules(ts.validations, sp.t2out, "dv"))
+        self._merge_keyed(out, "hyperlinks", "hyperlink", "hyperlink",
+                          _remap_links(bs.hyperlinks, sp.b2out), _remap_links(os_.hyperlinks, sp.o2out),
+                          _remap_links(ts.hyperlinks, sp.t2out))
+        self._merge_autofilter(out, bs, os_, ts, sp)
         # protection
         pr = self._three(bs.protection, os_.protection, ts.protection)
         out.protection = os_.protection
@@ -931,6 +945,27 @@ class ExcelMergeSession(MergeSession):
                 c.apply = apply
         setattr(out, attr, result)
 
+    def _merge_autofilter(self, out: OutSheet, bs: Sheet, os_: Sheet, ts: Sheet, sp: SheetSpace):
+        b = _remap_filter(bs.autofilter, sp.b2out)
+        o = _remap_filter(os_.autofilter, sp.o2out)
+        t = _remap_filter(ts.autofilter, sp.t2out)
+        sig = lambda x: canon(x) if x is not None else None  # noqa: E731
+        w = self._three(sig(b), sig(o), sig(t))
+        pick_o = (o, os_.src) if o is not None else None
+        pick_t = (t, ts.src) if t is not None else None
+        out.autofilter = pick_o
+        if w == "t":
+            out.autofilter = pick_t
+            self.note("t", f"{out.name}: autofilter " + ("removed" if t is None else "from theirs"), out.name)
+        elif w == "conflict":
+            c = self.conflict(category="autofilter", sheet=out.name,
+                              ref=(o if o is not None else t).get("ref"),
+                              description=f"{out.name}: autofilter changed differently on both branches",
+                              base=b.get("ref") if b is not None else None,
+                              ours=o.get("ref") if o is not None else None,
+                              theirs=t.get("ref") if t is not None else None)
+            c.apply = lambda ch, mv: setattr(out, "autofilter", pick_t if ch == CHOICE_THEIRS else pick_o)
+
     def _merge_merged(self, out: OutSheet, b: set, o: set, t: set):
         """Merged ranges, all already expressed in output coordinates."""
         added = (o - b) | (t - b)
@@ -1029,6 +1064,8 @@ class ExcelMergeSession(MergeSession):
                  for s, wb in (("b", self.b), ("o", self.o), ("t", self.t))}
         b, o, t = sides["b"], sides["o"], sides["t"]
         for k in sorted(set(b) | set(o) | set(t), key=lambda x: (x[0], x[1] or "")):
+            if k[0] == FILTER_DB:
+                continue    # regenerated from each sheet's merged autofilter by the writer (as Excel does)
             bv, ov, tv = b.get(k), o.get(k), t.get(k)
             pb_o = (self.project_base(bv.value, "o", "") if bv else None, bv.sig()[1] if bv else None)
             pb_t = (self.project_base(bv.value, "t", "") if bv else None, bv.sig()[1] if bv else None)
@@ -1143,15 +1180,133 @@ class ExcelMergeSession(MergeSession):
                 base=None, ours="ours' workbook structures", theirs="theirs' workbook structures (not mergeable)",
                 options=[CHOICE_OURS])
 
+    def _merge_table_part(self, p: str) -> bool:
+        """Tables on sheets whose rows/columns moved: compare each version
+        with its ranges translated into output coordinates, so a table that
+        only *moved* is not a conflict, and write the winner with moved
+        ranges.  Returns False to fall back to the byte-level part merge."""
+        owner: dict[str, str] = {}
+        for side in ("b", "o", "t"):
+            for key, sh in self.side_sheet[side].items():
+                for tab in sh.tables:
+                    if tab.part == p:
+                        owner[side] = key
+        key = owner.get("o") or owner.get("t") or owner.get("b")
+        sp = self.space.get(key) if key else None
+        if sp is None or any(owner.get(s) not in (None, key) for s in owner):
+            return False
+        pkgs = {"b": self.b.package, "o": self.o.package, "t": self.t.package}
+        data = {s: pkgs[s].get(p) for s in ("b", "o", "t")}
+        if self.base_missing or any(v is None for v in data.values()):
+            return False
+
+        def moved(side: str) -> bytes:
+            return _move_table_refs(data[side], sp.to_out(side))
+
+        try:
+            sig = {s: canon(parse_xml(moved(s), p)) for s in ("b", "o", "t")}
+        except Exception:  # noqa: BLE001 - unparsable table: let the byte merge report it
+            return False
+        w = self._three(sig["b"], sig["o"], sig["t"])
+        if w == "conflict":
+            return False
+        winner = "t" if w == "t" else "o"
+        new = moved(winner)
+        if new != data["o"]:
+            self.parts[p] = new
+            self.part_origin[p] = winner
+            self.note(winner, f"Table part {p}: " + ("theirs' version, " if winner == "t" else "") +
+                      "ranges moved with inserted/deleted rows and columns")
+        return True
+
+    def _plan_part_renames(self, b: dict, o: dict, t: dict) -> set[str]:
+        """Parts *added* on both branches at the same path with different
+        content (typical: both add a chart -> both write chart1.xml).  Ours
+        keeps the name; theirs' copy is renamed and every theirs-side
+        relationship is redirected to it.  Returns the paths handled."""
+        all_names = {n.lower() for n in set(b) | set(o) | set(t)}
+        handled: set[str] = set()
+        for p in sorted(set(o) & set(t)):
+            if p in b or o[p] == t[p] or p.endswith(".rels") or p.lower().endswith("vbaproject.bin"):
+                continue
+            new = _fresh_name(p, all_names)
+            all_names.add(new.lower())
+            self.renames[p] = new
+            handled.add(p)
+            rp = Package.rels_path(p)
+            if rp in t:
+                handled.add(rp)          # ours keeps its own rels at the original path
+        # propagate upwards: a part added on both sides with identical bytes is still
+        # a different part if its (redirected) relationships differ - e.g. two
+        # identical drawing1.xml files that point at different charts
+        changed = True
+        while changed:
+            changed = False
+            for p in sorted(set(o) & set(t)):
+                if p in b or p in self.renames or p.endswith(".rels") or p.lower().endswith("vbaproject.bin"):
+                    continue
+                rp = Package.rels_path(p)
+                if rp not in t:
+                    continue
+                theirs_rels = self.rewrite_theirs_rels(self.t.package.get(rp), p, p)
+                if theirs_rels != self.o.package.get(rp):
+                    new = _fresh_name(p, all_names)
+                    all_names.add(new.lower())
+                    self.renames[p] = new
+                    handled.update({p, rp})
+                    changed = True
+        for p, new in self.renames.items():
+            self.parts[new] = self.t.package.get(p)
+            self.part_origin[new] = "t"
+            self.part_ct_src[new] = p
+            rp = Package.rels_path(p)
+            if rp in t:
+                self.parts[Package.rels_path(new)] = self.rewrite_theirs_rels(self.t.package.get(rp), p, new)
+                self.part_origin[Package.rels_path(new)] = "t"
+                self.part_ct_src[Package.rels_path(new)] = rp
+            self.note("t", f"{part_kind(p).capitalize()} part {p} was added on both branches; theirs' copy "
+                           f"kept as {new}")
+        return handled
+
+    def rewrite_theirs_rels(self, data: bytes | None, src_old: str, src_new: str | None = None) -> bytes | None:
+        """Redirect a relationships file that came from theirs to renamed parts."""
+        if not data or (not self.renames and (src_new is None or src_new == src_old)):
+            return data
+        src_new = src_new or src_old
+        rels = parse_rels(data, "rels")
+        changed = False
+        for r in rels:
+            if r.mode == "External":
+                continue
+            try:
+                target = Package.resolve(src_old, r.target)
+            except Exception:  # noqa: BLE001
+                continue
+            new_target = self.renames.get(target, target)
+            if new_target != target or src_new != src_old:
+                rel = Package.relative(src_new, new_target)
+                if rel != r.target:
+                    r.target = rel
+                    changed = True
+        return build_rels(rels) if changed else data
+
     def _merge_parts(self):
         b, o, t = self.b.opaque_parts if not self.base_missing else {}, self.o.opaque_parts, self.t.opaque_parts
+        handled = self._plan_part_renames(b, o, t)
         for p in sorted(set(b) | set(o) | set(t)):
+            if p in handled:
+                continue
+            if "/tables/" in p.lower() and self._merge_table_part(p):
+                continue
             w = self._three(b.get(p), o.get(p), t.get(p))
             if w in ("same", "o"):
                 continue
             kind = part_kind(p)
             if w == "t":
                 data = self.t.package.get(p) if t.get(p) else None
+                if data is not None and p.endswith(".rels") and self.renames:
+                    owner = _rels_owner(p)
+                    data = self.rewrite_theirs_rels(data, owner, owner)
                 self.parts[p] = data
                 self.part_origin[p] = "t"
                 self.note("t", f"{kind.capitalize()} part {p} " + ("removed" if data is None else
@@ -1213,6 +1368,67 @@ def _remap_ranges(ranges: set, maps: tuple[AxisMap, AxisMap]) -> set:
     if SheetSpace.identity_pair(maps):
         return set(ranges)
     return {r for r in (_remap_range(x, maps) for x in ranges) if r}
+
+
+_REF_ATTR = re.compile(rb'(\sref=")([^"]*)(")')
+
+
+def _move_table_refs(data: bytes, maps: tuple[AxisMap, AxisMap]) -> bytes:
+    """Rewrite every range attribute (table, autoFilter, sortState,
+    sortCondition) of a table part into output coordinates."""
+    if SheetSpace.identity_pair(maps):
+        return data
+
+    def rep(m):
+        new = _remap_sqref(m.group(2).decode(), maps)
+        return m.group(1) + (new or m.group(2).decode()).encode() + m.group(3)
+    return _REF_ATTR.sub(rep, data)
+
+
+def _fresh_name(path: str, taken: set[str]) -> str:
+    """xl/charts/chart1.xml -> xl/charts/chart2.xml (first free number)."""
+    import posixpath
+    d, base = posixpath.split(path)
+    stem, ext = posixpath.splitext(base)
+    m = re.match(r"^(.*?)(\d+)$", stem)
+    prefix, n = (m.group(1), int(m.group(2))) if m else (stem, 1)
+    while True:
+        n += 1
+        cand = posixpath.join(d, f"{prefix}{n}{ext}")
+        if cand.lower() not in taken:
+            return cand
+
+
+def _rels_owner(rels_path: str) -> str:
+    import posixpath
+    if rels_path == "_rels/.rels":
+        return ""
+    d = posixpath.dirname(posixpath.dirname(rels_path))
+    return posixpath.join(d, posixpath.basename(rels_path)[: -len(".rels")])
+
+
+def _remap_links(links: dict[str, Hyperlink], maps: tuple[AxisMap, AxisMap]) -> dict[str, Hyperlink]:
+    if SheetSpace.identity_pair(maps):
+        return dict(links)
+    res = {}
+    for ref, h in links.items():
+        new = _remap_sqref(ref, maps)
+        if new:
+            res[new] = h.moved(new)
+    return res
+
+
+def _remap_filter(el, maps: tuple[AxisMap, AxisMap]):
+    """Autofilter element with its range moved into output coordinates."""
+    if el is None or SheetSpace.identity_pair(maps):
+        return el
+    new = _remap_range(el.get("ref", ""), maps) if el.get("ref") else None
+    if el.get("ref") and not new:
+        return None
+    e = copy.deepcopy(el)
+    if new:
+        e.set("ref", new)
+    return e
 
 
 def _remap_rules(rules: dict[str, RuleSet], maps: tuple[AxisMap, AxisMap], kind: str) -> dict[str, RuleSet]:
