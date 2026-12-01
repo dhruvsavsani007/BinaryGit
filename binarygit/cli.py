@@ -261,11 +261,31 @@ def cmd_resolve(a) -> int:
 
 
 def cmd_install(a) -> int:
-    from binarygit.git.install import install
+    from binarygit.git.install import default_command, install
     for line in install("global" if a.glob else "local", a.repo, a.command, not a.no_attributes,
                         a.pattern or None):
         _out(line)
+    if a.hook:
+        from binarygit.services.lint import install_hook
+        from binarygit.services.workspace import open_repo
+        _out(f"pre-commit hook: {install_hook(open_repo(a.repo or '.'), a.command or default_command(), a.force)}")
     return 0
+
+
+def cmd_lint(a) -> int:
+    from binarygit.services import lint
+    rules = set(lint.RULES) - set(a.disable or [])
+    if a.staged:
+        from binarygit.services.workspace import open_repo
+        findings = lint.lint_staged(open_repo(a.repo), rules)
+    else:
+        if not a.files:
+            _out("nothing to check: pass workbook files or --staged")
+            return 2
+        findings = lint.lint_files(a.files, rules, Path(a.repo).resolve())
+    _out(lint.report(findings, a.format))
+    failing = [f for f in findings if f.severity == "error" or (a.strict and f.severity == "warning")]
+    return 1 if failing else 0
 
 
 def cmd_uninstall(a) -> int:
@@ -371,7 +391,19 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--command", help="command git should run (default: this interpreter -m binarygit)")
     s.add_argument("--no-attributes", action="store_true", help="do not edit .gitattributes")
     s.add_argument("--pattern", action="append", help="file pattern (repeatable)")
+    s.add_argument("--hook", action="store_true", help="also install a pre-commit hook running 'binarygit lint --staged'")
+    s.add_argument("--force", action="store_true", help="replace an existing non-binarygit pre-commit hook")
     s.set_defaults(fn=cmd_install)
+
+    s = sub.add_parser("lint", help="check workbooks for broken references, errors, hard-coded values")
+    s.add_argument("files", nargs="*")
+    s.add_argument("--staged", action="store_true", help="check staged workbooks (pre-commit)")
+    s.add_argument("--repo", default=".")
+    s.add_argument("--strict", action="store_true", help="warnings also fail")
+    s.add_argument("--disable", action="append", choices=["broken-reference", "error-value", "external-link",
+                                                         "hardcoded-value", "formula-replaced"])
+    s.add_argument("--format", choices=["text", "json"], default="text")
+    s.set_defaults(fn=cmd_lint)
 
     s = sub.add_parser("uninstall", help="remove git driver configuration")
     s.add_argument("--global", dest="glob", action="store_true")

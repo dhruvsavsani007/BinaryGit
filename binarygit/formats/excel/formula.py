@@ -311,3 +311,28 @@ def _referenced_sheets_uncached(formula: str) -> set[str]:
 
     transform(formula, fn)
     return found
+
+
+def to_r1c1(formula: str, row: int, col: int) -> str:
+    """Position-independent form of a formula: relative references become
+    offsets from the formula's own cell (R[-1]C[2]), absolute ones stay
+    absolute (R5C3).  Two cells with the same R1C1 text compute "the same
+    thing" relative to where they are - e.g. =B2+C2 in D2 and =B3+C3 in D3."""
+
+    def axis(v, absolute, own, letter):
+        if v is None:
+            return ""
+        return f"{letter}{v}" if absolute else (f"{letter}[{v - own}]" if v != own else letter)
+
+    def fn(t: RefToken):
+        a = t.abs
+        if t.kind == "cols":
+            body = f"{axis(t.c1, a['c1'], col, 'C')}:{axis(t.c2, a['c2'], col, 'C')}"
+        elif t.kind == "rows":
+            body = f"{axis(t.r1, a['r1'], row, 'R')}:{axis(t.r2, a['r2'], row, 'R')}"
+        else:
+            first = axis(t.r1, a["r1"], row, "R") + axis(t.c1, a["c1"], col, "C")
+            body = first if t.kind == "cell" else first + ":" + axis(t.r2, a["r2"], row, "R") + axis(t.c2, a["c2"], col, "C")
+        return (quote_sheet(t.sheet) + "!" if t.sheet else "") + body
+
+    return transform(formula, fn)
