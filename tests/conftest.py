@@ -12,6 +12,9 @@ sys.path.insert(0, str(Path(__file__).parent))
 def _isolated_home(tmp_path, monkeypatch):
     """Keep settings / recent repos out of the real user profile."""
     monkeypatch.setenv("BINARYGIT_HOME", str(tmp_path / "bghome"))
+    # the LibreOffice check is slow; dedicated tests in test_libreoffice.py enable it
+    (tmp_path / "bghome").mkdir(exist_ok=True)
+    (tmp_path / "bghome" / "settings.json").write_text('{"libreoffice_check": "off"}', encoding="utf-8")
     for k in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
         monkeypatch.delenv(k, raising=False)
 

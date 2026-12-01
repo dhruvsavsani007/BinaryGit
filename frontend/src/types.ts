@@ -186,6 +186,8 @@ export interface Settings {
   conflict_output: "ours" | "partial";
   auto_stage_after_resolve: boolean;
   create_backups: boolean;
+  libreoffice_check: "auto" | "required" | "off";
+  libreoffice_path: string;
   ignore_patterns: string[];
 }
 

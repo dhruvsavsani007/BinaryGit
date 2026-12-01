@@ -274,7 +274,10 @@ merge(base, ours, theirs):
 - merged ranges match;
 - features (charts, images, macros, tables, pivots, ...) present in the inputs
   were not lost unless deliberately deleted;
-- openpyxl can open the file.
+- openpyxl can open the file;
+- optionally, LibreOffice opens and recalculates the file (`formats/excel/external.py`): constant values must match the plan, and formulas that newly evaluate to an error (`#REF!`, `#NAME?`, ...) are reported as warnings.
+
+Array formulas are merged as **one unit** per range (overlapping ranges from base/ours/theirs are combined): unchanged on one side, take the other; changed on both, one conflict for the whole range.
 
 **Git driver protocol**: exit 0 only for a validated clean merge. Conflicts
 leave `%A` as ours (or a partial merge, with `conflict_output=partial`) and
@@ -299,7 +302,6 @@ auto-committed.
 |---|---|---|
 | openpyxl-free writing | Only modelled sheet elements are merged at element level | Unmodelled sheet content (drawings anchors, hyperlinks, autofilter, page setup, x14 extensions) is merged as a whole per sheet ("skeleton"); both sides changed -> `sheet_objects` conflict |
 | Part paths | Parts are matched by path | Files saved by Excel keep stable part names. Tools that renumber parts on save (e.g. openpyxl) can turn independent additions into `part` conflicts |
-| Array formulas | Merged cell by cell | Partially merged arrays are possible when both sides edit different cells of the same array; Excel recalculates on load |
 | Tables | Table parts merge at part level | A table resized by one side while the other side inserted rows is not re-anchored |
 | Structure | Only one side may insert/delete rows/columns in a given sheet | Both sides -> one `structure` conflict for that sheet (choose a whole sheet) |
 | Workbook relationships | External links, pivot caches, connections, VBA project relationships added by theirs | Reported as an `unsupported` conflict (keep ours or take theirs' whole file) |

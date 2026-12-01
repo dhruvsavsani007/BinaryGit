@@ -23,7 +23,7 @@ from binarygit.core.xmlutil import (_tag_end, canon, escape_attr, escape_text, l
 from binarygit.formats.excel.merge import ExcelMergeSession, OutSheet
 from binarygit.formats.excel.model import Cell, Workbook
 from binarygit.formats.excel.parser import NS, NS_R, RT, WORKBOOK_ORDER, WORKSHEET_ORDER, norm_row_attrs
-from binarygit.formats.excel.refs import col_letter, ref as a1
+from binarygit.formats.excel.refs import ref as a1
 from binarygit.formats.excel.styles import StyleImporter, StyleSheet
 
 CT_WORKSHEET = "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"
@@ -126,7 +126,6 @@ class _Writer:
         rel_ids = {r.id for r in rels}
         sheet_ids = [int(x.sheet_id) for x in self.o.sheets if x.sheet_id.isdigit()]
         next_sheet_id = max(sheet_ids + [0]) + 1
-        ours_sheet_parts = {x.part for x in self.o.sheets if x.part}
         kept_ours_parts = set()
         entries = []   # (name, sheetId, state, rid)
 
@@ -272,7 +271,7 @@ class _Writer:
 
         # sheetData
         rows: dict[int, list[Cell]] = {}
-        for (r, c), cell in out.cells.items():
+        for (r, _c), cell in out.cells.items():
             rows.setdefault(r, []).append(cell)
         all_rows = sorted(set(rows) | set(out.rows))
         buf = [f"<{pre}sheetData>"]
@@ -339,7 +338,7 @@ class _Writer:
         # conditional formatting (dxf indices remapped, priorities renumbered)
         cf_xml = []
         rules = []
-        for sq, rs in out.cond.items():
+        for _sq, rs in out.cond.items():
             el = copy.deepcopy(rs.elem)
             for rule in el:
                 if local(rule.tag) == "cfRule":
@@ -465,7 +464,7 @@ class _Writer:
         # defined names
         index_of = {out.key: i for i, out in enumerate(final)}
         dn_xml = []
-        for (lname, scope_key), (dn, origin) in sorted(self.s.names.items(), key=lambda kv: (kv[0][0], kv[0][1] or "")):
+        for (_lname, scope_key), (dn, origin) in sorted(self.s.names.items(), key=lambda kv: (kv[0][0], kv[0][1] or "")):
             attrs = {k: v for k, v in dn.attrs.items() if k not in ("localSheetId", "name")}
             if scope_key is not None:
                 if scope_key not in index_of:

@@ -93,7 +93,6 @@ def cmd_merge_driver(a) -> int:
 
 def cmd_diff(a) -> int:
     from binarygit.core.registry import find_plugin
-    from binarygit.services.report import diff_report
     old = Path(a.old).read_bytes()
     new = Path(a.new).read_bytes()
     plugin = find_plugin(a.new, new)
@@ -163,7 +162,8 @@ def cmd_merge(a) -> int:
     base = Path(a.base).read_bytes() if a.base and Path(a.base).exists() and Path(a.base).stat().st_size else None
     ours, theirs = Path(a.ours).read_bytes(), Path(a.theirs).read_bytes()
     plugin = find_plugin(a.ours, ours)
-    session = plugin.merge(base, ours, theirs, a.ours)
+    from binarygit.services.settings import load as _load_settings
+    session = plugin.merge(base, ours, theirs, a.ours, _load_settings().merge_options())
     if a.take:
         session.use_whole_file(a.take)
     apply_rules(session, load_rules(a.rules))

@@ -428,3 +428,21 @@ def test_validation_detects_tampered_output():
     bad = factory.rewrite(data, lambda parts: parts.pop("xl/styles.xml"))
     rep = s.validate(bad)
     assert not rep.ok
+
+
+def test_untouched_sheet_with_valueless_cells_stays_byte_identical():
+    """Regression (real Excel files): Excel writes value-less cells such as
+    <c r="V2" s="1"/>; they must not cause an untouched sheet to be rewritten."""
+    def excel_like(data):
+        def fn(parts):
+            x = parts["xl/worksheets/sheet3.xml"].decode()          # "Notes" sheet
+            x = x.replace('<c r="A1" t="s"><v>', '<c r="A1" t="s"><v>', 1)
+            x = x.replace("</row>", '<c r="V1" s="1"/><c r="W1"/></row>', 1)
+            parts["xl/worksheets/sheet3.xml"] = x.encode()
+        return factory.rewrite(data, fn)
+    base = excel_like(factory.build())
+    ours = excel_like(factory.build(lambda wb: wb["Sales"].__setitem__("B3", 1)))
+    theirs = excel_like(factory.build(lambda wb: wb["Sales"].__setitem__("C4", 2)))
+    s = P.merge(base, ours, theirs, "b.xlsx")
+    data = output(s)
+    assert factory.read_part(data, "xl/worksheets/sheet3.xml") == factory.read_part(ours, "xl/worksheets/sheet3.xml")

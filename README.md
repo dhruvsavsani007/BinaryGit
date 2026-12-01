@@ -125,5 +125,7 @@ New formats are plugins (`binarygit.plugins` entry point). See
 
 ```bash
 pytest                        # unit tests + end-to-end tests against real Git repositories
+ruff check binarygit tests tools
+python tools/corpus_check.py <folder-of-workbooks> [--libreoffice]   # real-world corpus check (keep corpora out of the repo)
 cd frontend && npm run dev    # GUI dev server (proxies /api to binarygit serve on :8765)
 ```

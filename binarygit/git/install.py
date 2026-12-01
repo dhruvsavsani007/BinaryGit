@@ -63,7 +63,7 @@ def write_attributes(attr_file: Path, patterns: list[str]) -> list[str]:
     added = []
     for p in patterns:
         line = f"{p} diff={DRIVER} merge={DRIVER}"
-        if not any(l.split()[:1] == [p] and f"merge={DRIVER}" in l for l in lines if l.strip()):
+        if not any(ln.split()[:1] == [p] and f"merge={DRIVER}" in ln for ln in lines if ln.strip()):
             lines.append(line)
             added.append(line)
     if added:

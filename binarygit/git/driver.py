@@ -83,7 +83,8 @@ def merge_driver(base_path: str, ours_path: str, theirs_path: str, repo_path: st
 
     plugin = find_plugin(name, ours or theirs)
     try:
-        session = plugin.merge(base or None, ours, theirs, name)
+        from binarygit.services.settings import load as _load_settings
+        session = plugin.merge(base or None, ours, theirs, name, _load_settings().merge_options())
     except BinaryGitError as exc:
         say(f"{name}: cannot merge automatically - {exc}")
         _write_report(name, {"path": name, "status": "error", "error": str(exc), "time": time.time()})

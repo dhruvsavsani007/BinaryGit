@@ -109,6 +109,19 @@ export function SettingsView() {
                   <input type="checkbox" checked={s.create_backups} onChange={(e) => set("create_backups", e.target.checked)} /> Create backups before writing
                   resolved files
                 </label>
+                <label className="field">
+                  <span>Verify merged workbooks with LibreOffice (opens and recalculates the file before it can be written)</span>
+                  <select value={s.libreoffice_check} onChange={(e) => set("libreoffice_check", e.target.value as Settings["libreoffice_check"])}>
+                    <option value="auto">auto — when LibreOffice is installed</option>
+                    <option value="required">required — refuse to write if LibreOffice is missing</option>
+                    <option value="off">off</option>
+                  </select>
+                </label>
+                <label className="field">
+                  <span>LibreOffice path (leave empty to detect automatically)</span>
+                  <input className="mono" placeholder="C:\Program Files\LibreOffice\program\soffice.exe" value={s.libreoffice_path ?? ""}
+                    onChange={(e) => set("libreoffice_path", e.target.value)} />
+                </label>
               </fieldset>
               <label className="field">
                 <span>Ignore patterns (one per line, glob)</span>

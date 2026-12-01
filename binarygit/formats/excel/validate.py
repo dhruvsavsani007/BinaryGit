@@ -80,7 +80,7 @@ def validate_output(data: bytes, sess) -> ValidationReport:
         else:
             report.checks.append(f"Sheet list matches the merge plan ({len(names)} sheets)")
             mism = 0
-            for out, got in zip(expected, wb.sheets):
+            for out, got in zip(expected, wb.sheets, strict=True):
                 if out.kind != "worksheet":
                     continue
                 for k, cell in out.cells.items():
@@ -137,5 +137,19 @@ def validate_output(data: bytes, sess) -> ValidationReport:
         report.warnings.append("openpyxl not installed: independent read check skipped")
     except Exception as exc:  # noqa: BLE001
         report.errors.append(f"openpyxl failed to open the merged workbook: {exc}")
+
+    # independent check with a real spreadsheet application (LibreOffice)
+    opts = getattr(sess, "opts", None) or {}
+    mode = opts.get("libreoffice", "off")            # off | auto | required
+    if mode != "off" and not report.errors:
+        from binarygit.formats.excel.external import find_soffice, libreoffice_check
+        soffice = find_soffice(opts.get("libreoffice_path") or None)
+        if soffice:
+            libreoffice_check(data, sess, soffice, report, wb.fmt if wb.fmt in ("xlsx", "xlsm") else "xlsx")
+        elif mode == "required":
+            report.errors.append("LibreOffice check is required but LibreOffice was not found "
+                                 "(set libreoffice_path in Settings)")
+        else:
+            report.warnings.append("LibreOffice not found: application-level check skipped")
     report.ok = not report.errors
     return report

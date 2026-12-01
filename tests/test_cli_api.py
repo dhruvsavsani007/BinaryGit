@@ -197,7 +197,6 @@ def test_api_conflicts_keeps_decisions_and_error_shape(client, repo):
 
 
 def test_api_pick_folder(client, monkeypatch, tmp_path):
-    import subprocess
     from binarygit.services import dialogs
 
     class R:

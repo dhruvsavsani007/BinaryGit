@@ -32,7 +32,7 @@ def workbook_to_text(wb: Workbook, include_styles: bool = True) -> str:
         out.append("# features: " + ", ".join(f"{k}={v}" for k, v in sorted(wb.features.items())))
     out.append("[workbook]")
     out.append("sheets = " + ", ".join(f"{s.name}" + (f" ({s.state})" if s.state != "visible" else "") for s in wb.sheets))
-    for (n, scope), d in sorted(wb.names.items(), key=lambda kv: (kv[0][0], kv[0][1] or "")):
+    for (_n, scope), d in sorted(wb.names.items(), key=lambda kv: (kv[0][0], kv[0][1] or "")):
         out.append(f"name {d.name}{f' [{scope}]' if scope else ''} = {d.value}")
     if wb.wb_protection:
         out.append("workbook protection = " + ", ".join(f"{k}={v}" for k, v in sorted(wb.wb_protection.items())))

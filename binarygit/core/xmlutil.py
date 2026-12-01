@@ -237,7 +237,7 @@ def replace_root_attrs(data: bytes, attrs: dict[str, str | None]) -> bytes:
         if v is None:
             tag = pat.sub("", tag)
         elif pat.search(tag):
-            tag = pat.sub(lambda m: f'{m.group(1)}{k}="{escape_attr(v)}"', tag, count=1)
+            tag = pat.sub(lambda m, k=k, v=v: f'{m.group(1)}{k}="{escape_attr(v)}"', tag, count=1)
         else:
             close = "/>" if tag.endswith("/>") else ">"
             tag = tag[: -len(close)] + f' {k}="{escape_attr(v)}"' + close

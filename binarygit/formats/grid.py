@@ -111,7 +111,7 @@ def merge_grids(base: Grid, ours: Grid, theirs: Grid, sheet: str, conflicts: lis
             n_val, n_pos = (t, rt) if T == "o" else (o, ro)
             if n_pos is not None and n_val != b:
                 conflicts.append(Conflict(category="structure", sheet=sheet, ref=a1(k[0], k[1]),
-                                          description=f"Row deleted on one branch but cell modified on the other",
+                                          description="Row deleted on one branch but cell modified on the other",
                                           base=b, ours=o, theirs=t, options=[CHOICE_OURS, CHOICE_THEIRS]))
             continue
         pos = (rT, k[1])

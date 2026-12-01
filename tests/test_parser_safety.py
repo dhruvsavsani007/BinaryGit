@@ -100,9 +100,13 @@ def test_xml_entities_rejected():
         parse_xml(b'<?xml version="1.0"?><!DOCTYPE x [<!ENTITY a "aaaa">]><x>&a;</x>')
 
 
-def test_relationship_escaping_package_rejected():
+def test_relationship_targets_are_clamped_to_package_root():
+    # RFC 3986: ".." above the root stays at the root (LibreOffice writes such targets)
+    assert Package.resolve("", "../customXml/item1.xml") == "customXml/item1.xml"
+    assert Package.resolve("xl/workbook.xml", "../../etc/passwd") == "etc/passwd"
+    assert Package.resolve("xl/workbook.xml", "worksheets/sheet1.xml") == "xl/worksheets/sheet1.xml"
     with pytest.raises(UnsafeArchiveError):
-        Package.resolve("xl/workbook.xml", "../../etc/passwd")
+        Package.resolve("xl/workbook.xml", "..")
 
 
 def test_splice_preserves_unknown_content():

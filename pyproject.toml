@@ -36,3 +36,13 @@ binarygit = ["server/static/**/*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+extend-exclude = ["frontend", "binarygit/server/static"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B"]
+# E501: long lines are allowed; B008: loop closures bind values via default args on purpose
+ignore = ["E501", "B008"]

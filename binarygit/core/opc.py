@@ -154,8 +154,13 @@ class Package:
         else:
             base = posixpath.dirname(source_part) if source_part else ""
             res = posixpath.normpath(posixpath.join(base, target))
-        if res.startswith("../") or res == "..":
-            raise UnsafeArchiveError(f"Relationship target escapes the package: {target!r}")
+        # RFC 3986 dot-segment removal: ".." never climbs above the package root
+        # (LibreOffice writes e.g. "../customXml/item1.xml" from the root).  Parts
+        # are looked up in memory only, so clamping cannot reach the file system.
+        while res.startswith("../"):
+            res = res[3:]
+        if res in ("..", ".", "") or "\x00" in res:
+            raise UnsafeArchiveError(f"Invalid relationship target: {target!r}")
         return res
 
     @staticmethod

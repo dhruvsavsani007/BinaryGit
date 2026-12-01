@@ -33,13 +33,12 @@ from typing import Any
 
 from binarygit.core.model import (CHOICE_BASE, CHOICE_MANUAL, CHOICE_OURS, CHOICE_THEIRS, Conflict,
                                   MergeNote, MergeSession, ValidationReport)
-from binarygit.core.opc import Package
 from binarygit.formats.excel import formula as fx
 from binarygit.formats.excel.align import AxisMap, align_sheets
 from binarygit.formats.excel.diff import describe_cell, match_sheets, part_kind
 from binarygit.formats.excel.model import Cell, DefinedName, RuleSet, Sheet, Workbook
 from binarygit.formats.excel.parser import _VOLATILE_CORE, norm_row_attrs
-from binarygit.formats.excel.refs import col_letter, ranges_overlap, ref as a1
+from binarygit.formats.excel.refs import col_letter, parse_range, range_str, ranges_overlap, ref as a1
 from binarygit.formats.excel.styles import style_delta
 
 MAX_NOTES = 5000
@@ -477,7 +476,6 @@ class ExcelMergeSession(MergeSession):
             out.template = ts
         sides = {"o": (os_, rm_o, cm_o), "t": (ts, rm_t, cm_t)}
         N = "t" if T == "o" else "o"
-        rmT, cmT = sides[T][1], sides[T][2]
 
         # -- skeleton / template -----------------------------------------
         sk = self._three(bs.skeleton, os_.skeleton, ts.skeleton)
@@ -506,8 +504,14 @@ class ExcelMergeSession(MergeSession):
                 elif side == T:
                     extra_T.append((r, c))
         dflt = {"b": bs.src.styles.default_key, "o": os_.src.styles.default_key, "t": ts.src.styles.default_key}
+        # array formulas are merged as one unit per (overlapping) range
+        regions = self._array_regions(bs, sides)
+        array_keys: set = set().union(*regions) if regions else set()
+        keys |= array_keys
 
         for k in sorted(keys):
+            if k in array_keys:
+                continue
             po = (rm_o.map(k[0]), cm_o.map(k[1]))
             pt = (rm_t.map(k[0]), cm_t.map(k[1]))
             po = None if None in po else po
@@ -594,6 +598,9 @@ class ExcelMergeSession(MergeSession):
                                   options=[CHOICE_OURS, CHOICE_THEIRS, CHOICE_BASE])
                 c.apply = self._style_applier(out, target, {"o": oc, "t": tc, "b": bc})
 
+        for region in regions:
+            self._merge_array_region(out, name, key, region, bs, sides, T)
+
         # cells in rows/columns inserted by the structural side
         for pos in extra_T:
             cell = sides[T][0].cells[pos]
@@ -634,10 +641,148 @@ class ExcelMergeSession(MergeSession):
                 out.template = os_
         c.apply = apply
 
+    # ---- array formulas ------------------------------------------------
+    @staticmethod
+    def _array_regions(bs: Sheet, sides: dict) -> list[set]:
+        """Base-anchored cell sets covered by array formulas in any version,
+        with overlapping ranges combined into one region."""
+        spans: list[set] = []
+
+        def collect(sheet: Sheet, rm: AxisMap | None, cm: AxisMap | None):
+            for cell in sheet.cells.values():
+                if cell.fkind != "array" or not cell.fattrs.get("ref"):
+                    continue
+                try:
+                    r1, c1, r2, c2 = parse_range(cell.fattrs["ref"])
+                except ValueError:
+                    continue
+                if (r2 - r1 + 1) * (c2 - c1 + 1) > 100_000:
+                    continue
+                ks = set()
+                for rr in range(r1, r2 + 1):
+                    br = rm.inverse_map(rr) if rm else rr
+                    if br is None:
+                        continue
+                    for cc in range(c1, c2 + 1):
+                        bcol = cm.inverse_map(cc) if cm else cc
+                        if bcol is not None:
+                            ks.add((br, bcol))
+                if ks:
+                    spans.append(ks)
+
+        collect(bs, None, None)
+        for side in SIDES:
+            s, rm, cm = sides[side]
+            collect(s, rm, cm)
+        groups: list[set] = []
+        for s in spans:
+            s = set(s)
+            rest = []
+            for g in groups:
+                if g & s:
+                    s |= g
+                else:
+                    rest.append(g)
+            groups = rest + [s]
+        return groups
+
+    def _merge_array_region(self, out: OutSheet, name: str, key: str, region: set, bs: Sheet, sides: dict, T: str):
+        mT = (sides[T][1], sides[T][2])
+
+        def side_cells(side):
+            s, rm, cm = sides[side]
+            res = {}
+            for k in region:
+                p = (rm.map(k[0]), cm.map(k[1]))
+                res[k] = None if None in p else s.cells.get(p)
+            return res, {k: (None if None in (rm.map(k[0]), cm.map(k[1])) else 1) for k in region}
+
+        (co, live_o), (ct, live_t) = side_cells("o"), side_cells("t")
+
+        def sig(cells, live):
+            return tuple((k, "DEL") if live[k] is None else
+                         (k, self._ckey(cells[k]), cells[k].style_key() if cells[k] else None)
+                         for k in sorted(region))
+
+        def base_sig(side):
+            res = []
+            for k in sorted(region):
+                c = bs.cells.get(k)
+                res.append((k, self._ckey(c, self.project_base(c.formula if c else None, side, key)),
+                            c.style_key() if c else None))
+            return tuple(res)
+
+        so, st = sig(co, live_o), sig(ct, live_t)
+        ch_o, ch_t = so != base_sig("o"), st != base_sig("t")
+        if not ch_o and not ch_t:
+            winner = T
+        elif ch_o and not ch_t:
+            winner = "o"
+        elif ch_t and not ch_o:
+            winner = "t"
+        elif so == st:
+            winner = "o"
+        else:
+            winner = "conflict"
+
+        targets = [(mT[0].map(k[0]), mT[1].map(k[1])) for k in region]
+        targets = [t for t in targets if None not in t]
+        rng = range_str(min(r for r, _ in targets), min(c for _, c in targets),
+                        max(r for r, _ in targets), max(c for _, c in targets)) if targets else "?"
+
+        def place(side: str):
+            cells = co if side == "o" else ct
+            s, rm, cm = sides[side]
+            for k in region:
+                tgt = (mT[0].map(k[0]), mT[1].map(k[1]))
+                if None in tgt:
+                    continue
+                out.cells.pop(tgt, None)
+                cell = cells.get(k)
+                if cell is None:
+                    continue
+                c = _with_origin(cell, side, row=tgt[0], col=tgt[1])
+                if c.fkind == "array" and c.fattrs.get("ref") and side != T:
+                    # re-anchor the array range into the output coordinate space
+                    try:
+                        r1, c1, r2, c2 = parse_range(c.fattrs["ref"])
+                        corners = []
+                        for rr, cc in ((r1, c1), (r2, c2)):
+                            br, bcol = rm.inverse_map(rr), cm.inverse_map(cc)
+                            corners.append((mT[0].map(br) if br else None, mT[1].map(bcol) if bcol else None))
+                        if all(None not in p for p in corners):
+                            c.fattrs = dict(c.fattrs, ref=range_str(*corners[0], *corners[1]))
+                    except ValueError:
+                        pass
+                out.cells[tgt] = c
+
+        def describe(cells: dict) -> str | None:
+            for k in sorted(region):
+                c = cells.get(k)
+                if c is not None and c.fkind == "array":
+                    return "{=" + (c.formula or "") + "}  " + c.fattrs.get("ref", "")
+            vals = [describe_cell(cells.get(k)) for k in sorted(region) if cells.get(k) is not None]
+            return ", ".join(map(str, vals[:6])) if vals else None
+
+        if winner == "conflict":
+            place("o")
+            c = self.conflict(category="formula", sheet=name, ref=rng,
+                              description=(f"{name}!{rng}: array formula changed differently on both branches "
+                                           f"(array formulas are merged as one unit)"),
+                              base=describe({k: bs.cells.get(k) for k in region}), ours=describe(co),
+                              theirs=describe(ct), options=[CHOICE_OURS, CHOICE_THEIRS])
+            c.apply = lambda ch, mv: place("o" if ch == CHOICE_OURS else "t")
+        else:
+            place(winner)
+            if winner == "t" and ch_t:
+                self.note("t", f"{name}!{rng}: array formula from theirs", name, rng)
+
     def _compose(self, content: Cell | None, corigin: str, scell: Cell | None, pos) -> Cell | None:
         has_content = content is not None and content.has_content
         if not has_content:
-            if scell is None or scell.style_key() == (scell.style_src or scell.src).styles.default_key:
+            # keep empty cell elements that exist on the chosen side (Excel writes many
+            # value-less cells); dropping them would needlessly rewrite untouched sheets
+            if scell is None:
                 return None
             c = Cell(pos[0], pos[1], style=scell.style, src=scell.src, style_src=scell.style_src or scell.src)
             c.origin = corigin  # type: ignore[attr-defined]

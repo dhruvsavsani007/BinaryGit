@@ -6,17 +6,16 @@ binary part)."""
 from __future__ import annotations
 
 import json
-import posixpath
 import re
 import xml.etree.ElementTree as ET
 
 from binarygit.core.errors import CorruptFileError, UnsupportedFormatError
 from binarygit.core.opc import Package
-from binarygit.core.xmlutil import canon, flatten, local, parse_xml, splice_children
+from binarygit.core.xmlutil import canon, local, parse_xml, splice_children
 from binarygit.formats.excel import formula as fx
 from binarygit.formats.excel.model import (Cell, DefinedName, RuleSet, Sheet, TableInfo, Workbook,
                                            sha1)
-from binarygit.formats.excel.refs import col_index, parse_ref
+from binarygit.formats.excel.refs import parse_ref
 from binarygit.formats.excel.styles import StyleSheet
 
 NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
@@ -85,7 +84,7 @@ def load_workbook(data: bytes, label: str = "workbook") -> Workbook:
     try:
         wb_part = pkg.main_part()
     except CorruptFileError:
-        raise CorruptFileError(f"{label}: no workbook part found - not an Excel workbook")
+        raise CorruptFileError(f"{label}: no workbook part found - not an Excel workbook") from None
     ct = pkg.content_type(wb_part) or ""
     if "spreadsheetml" not in ct and "ms-excel" not in ct:
         raise UnsupportedFormatError(f"{label}: main part is not a spreadsheet ({ct or 'unknown type'})")

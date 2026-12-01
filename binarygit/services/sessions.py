@@ -18,13 +18,13 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass, field
-from pathlib import Path
 
 from binarygit.core.errors import BinaryGitError, ConfirmationRequiredError, MergeError, ValidationFailedError
 from binarygit.core.model import MergeSession
 from binarygit.core.registry import find_plugin
 from binarygit.git.driver import atomic_write, report_path
 from binarygit.git.repo import GitRepo
+from binarygit.services import settings as settings_mod
 
 
 @dataclass
@@ -70,7 +70,7 @@ class SessionManager:
         plugin = find_plugin(path, ours)
         if not plugin.capabilities.merge:
             raise MergeError(f"{plugin.label} files cannot be merged; choose ours or theirs with git checkout --ours/--theirs")
-        session = plugin.merge(base, ours, theirs, path)
+        session = plugin.merge(base, ours, theirs, path, settings_mod.load().merge_options())
         entry = SessionEntry(uuid.uuid4().hex[:12], repo, path, session, stage_shas=stages)
         with self._lock:
             # replace older sessions for the same file
@@ -81,7 +81,7 @@ class SessionManager:
 
     def from_bytes(self, base: bytes | None, ours: bytes, theirs: bytes, path: str, repo: GitRepo | None = None) -> SessionEntry:
         plugin = find_plugin(path, ours)
-        session = plugin.merge(base, ours, theirs, path)
+        session = plugin.merge(base, ours, theirs, path, settings_mod.load().merge_options())
         entry = SessionEntry(uuid.uuid4().hex[:12], repo, path, session)  # type: ignore[arg-type]
         with self._lock:
             self._sessions[entry.id] = entry

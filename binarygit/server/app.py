@@ -421,23 +421,23 @@ async def jobs(ws: WebSocket):
             action = msg.get("action")
             params = msg.get("params") or {}
 
-            async def progress(stage: str, pct: int):
+            async def progress(stage: str, pct: int, job_id=job_id):
                 await ws.send_json({"id": job_id, "type": "progress", "stage": stage, "percent": pct})
 
             try:
                 await progress("started", 5)
                 if action == "diff":
                     await progress("loading versions", 20)
-                    result = await loop.run_in_executor(None, lambda: _diff(
+                    result = await loop.run_in_executor(None, lambda params=params: _diff(
                         params.get("repo"), params["path"], params.get("old", "HEAD"), params.get("new", "WORKTREE"),
                         params.get("old_path"), params.get("ignore_formatting"), params.get("ignore_calculated")).to_dict())
                 elif action == "merge_session":
                     await progress("analysing three versions", 20)
-                    result = await loop.run_in_executor(None, lambda: manager.from_conflict(
+                    result = await loop.run_in_executor(None, lambda params=params: manager.from_conflict(
                         repo_of(params.get("repo")), params["path"]).to_dict())
                 elif action == "preview":
                     await progress("building merged workbook", 30)
-                    result = await loop.run_in_executor(None, lambda: manager.preview(params["session_id"]))
+                    result = await loop.run_in_executor(None, lambda params=params: manager.preview(params["session_id"]))
                 else:
                     raise ValueError(f"unknown action {action!r}")
                 await progress("done", 100)

@@ -124,6 +124,8 @@ variable):
 | `show_volatile` | `false` | Show `modified` / `lastModifiedBy` document properties |
 | `conflict_output` | `ours` | Working-file content after a conflicting merge: `ours`, or `partial` (all non-conflicting changes applied, conflicts default to ours) |
 | `create_backups` | `true` | Back up the working file before writing a resolution |
+| `libreoffice_check` | `auto` | Also open every merged workbook in LibreOffice before it can be written: `auto` (when installed), `required` (fail if LibreOffice is missing), `off` |
+| `libreoffice_path` | `""` | Path to `soffice` if it is not found automatically |
 | `ignore_patterns` | `["~$*"]` | Files hidden from change lists (Excel lock files) |
 
 ## 7. Troubleshooting

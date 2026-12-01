@@ -28,8 +28,14 @@ class Settings:
     conflict_output: str = "ours"         # "ours" | "partial" (working file content on conflict)
     auto_stage_after_resolve: bool = False
     create_backups: bool = True
+    # verify merged workbooks with LibreOffice: "auto" (when installed) | "required" | "off"
+    libreoffice_check: str = "auto"
+    libreoffice_path: str = ""            # empty = auto-detect
     # file selection
     ignore_patterns: list[str] = field(default_factory=lambda: ["~$*"])   # Excel lock files
+
+    def merge_options(self) -> dict:
+        return {"libreoffice": self.libreoffice_check, "libreoffice_path": self.libreoffice_path or None}
 
     def diff_options(self) -> dict:
         return {"ignore_formatting": self.ignore_formatting, "ignore_calculated": self.ignore_calculated,
@@ -67,6 +73,8 @@ def update(changes: dict) -> Settings:
             setattr(s, k, v)
     if s.conflict_output not in ("ours", "partial"):
         s.conflict_output = "ours"
+    if s.libreoffice_check not in ("auto", "required", "off"):
+        s.libreoffice_check = "auto"
     save(s)
     return s
 

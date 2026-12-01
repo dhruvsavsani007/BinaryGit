@@ -131,7 +131,8 @@ def test_resolution_flow_requires_confirmation_backs_up_and_stages(repo):
     mgr = SessionManager()
     e = mgr.from_conflict(g, "book.xlsx")
     assert len(e.session.conflicts) == 1
-    with pytest.raises(Exception):
+    from binarygit.core.errors import MergeError
+    with pytest.raises(MergeError):
         mgr.apply(e.id, confirm=True)                     # unresolved
     mgr.resolve(e.id, e.session.conflicts[0].id, "theirs")
     assert mgr.preview(e.id)["ok"]
