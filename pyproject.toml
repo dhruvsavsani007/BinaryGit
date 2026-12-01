@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "binarygit"
+version = "0.1.0"
+description = "Intelligent diff & three-way merge for binary files in Git, focused on Excel workbooks"
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+dependencies = [
+    "openpyxl>=3.1",
+    "fastapi>=0.110",
+    "uvicorn[standard]>=0.29",
+    "pydantic>=2.5",
+]
+
+[project.optional-dependencies]
+legacy = ["xlrd>=2.0", "pyxlsb>=1.0"]
+dev = ["pytest>=8", "httpx>=0.27"]
+
+[project.scripts]
+binarygit = "binarygit.cli:main"
+
+[project.entry-points."binarygit.plugins"]
+# Third-party plugins register here, e.g.:
+# myformat = "my_package.plugin:MyFormatPlugin"
+
+[tool.setuptools.packages.find]
+include = ["binarygit*"]
+
+[tool.setuptools.package-data]
+binarygit = ["server/static/**/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

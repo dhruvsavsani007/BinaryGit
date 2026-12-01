@@ -1,0 +1,1034 @@
+"""Three-way workbook merge.
+
+Algorithm (see docs/ARCHITECTURE.md for the long version)
+---------------------------------------------------------
+1. Parse base (common ancestor), ours and theirs into ``Workbook`` models.
+2. Match sheets base<->ours and base<->theirs (names, then sheetId+content
+   similarity to detect renames) and build sheet *triples*.
+3. Per sheet triple:
+   a. align rows/columns base->ours and base->theirs.  If both sides changed
+      the structure differently -> one sheet-level "structure" conflict.
+      Otherwise the side that changed structure (if any) defines the output
+      coordinate space and the other side's edits are translated into it.
+   b. merge every cell on two independent facets (content, style) with the
+      classic rule: unchanged on one side -> take the other; changed on both
+      identically -> take it; otherwise -> conflict.
+   c. merge keyed collections (merged ranges, conditional formats, data
+      validations, row/column attributes, protection) the same way.
+   d. choose the XML skeleton (drawings, hyperlinks, page setup ...) from the
+      side that changed it; changed on both -> conflict.
+4. Merge sheet existence/name/visibility/order, defined names, workbook and
+   document properties.
+5. Merge every part we do not interpret (charts, images, VBA, pivots, themes,
+   external links ...) at the part level.
+6. Nothing is ever dropped silently: everything that cannot be combined becomes
+   a ``Conflict`` the user must resolve; if no conflicts remain, the output is
+   written by ``writer.py`` *on top of ours' package* and validated.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+from binarygit.core.model import (CHOICE_BASE, CHOICE_MANUAL, CHOICE_OURS, CHOICE_THEIRS, Conflict,
+                                  MergeNote, MergeSession, ValidationReport)
+from binarygit.core.opc import Package
+from binarygit.formats.excel import formula as fx
+from binarygit.formats.excel.align import AxisMap, align_sheets
+from binarygit.formats.excel.diff import describe_cell, match_sheets, part_kind
+from binarygit.formats.excel.model import Cell, DefinedName, RuleSet, Sheet, Workbook
+from binarygit.formats.excel.parser import _VOLATILE_CORE, norm_row_attrs
+from binarygit.formats.excel.refs import col_letter, ranges_overlap, ref as a1
+from binarygit.formats.excel.styles import style_delta
+
+MAX_NOTES = 5000
+SIDES = ("o", "t")
+SIDE_NAME = {"o": "ours", "t": "theirs", "b": "base", "m": "manual"}
+
+
+@dataclass
+class OutSheet:
+    key: str
+    name: str
+    state: str
+    template: Sheet                  # whose XML skeleton (and rels) is used
+    ours_sheet: Sheet | None         # matching sheet in ours (part path / rId reuse)
+    kind: str = "worksheet"
+    cells: dict[tuple[int, int], Cell] = field(default_factory=dict)
+    merged: set[str] = field(default_factory=set)
+    cond: dict[str, RuleSet] = field(default_factory=dict)
+    dv: dict[str, RuleSet] = field(default_factory=dict)
+    dv_attrs: dict = field(default_factory=dict)
+    rows: dict[int, tuple[dict, Workbook]] = field(default_factory=dict)
+    cols: dict[int, tuple[dict, Workbook]] = field(default_factory=dict)
+    protection: dict | None = None
+    removed: bool = False
+    name_origin: str = "o"
+
+    def assign_from(self, s: Sheet, origin: str) -> None:
+        """Replace all content with a whole sheet from one side."""
+        self.template = s
+        self.kind = s.kind
+        self.cells = {}
+        for k, c in s.cells.items():
+            cc = c.clone()
+            cc.origin = origin  # type: ignore[attr-defined]
+            self.cells[k] = cc
+        self.merged = set(s.merged)
+        self.cond = dict(s.cond_formats)
+        self.dv = dict(s.validations)
+        self.dv_attrs = dict(s.dv_attrs)
+        self.rows = {k: (v, s.src) for k, v in s.rows.items()}
+        self.cols = {k: (v, s.src) for k, v in s.cols.items()}
+        self.protection = s.protection
+
+
+def _origin(cell: Cell | None) -> str | None:
+    return getattr(cell, "origin", None) if cell is not None else None
+
+
+def _with_origin(cell: Cell, origin: str, **kw) -> Cell:
+    c = cell.clone(**kw)
+    c.origin = origin  # type: ignore[attr-defined]
+    return c
+
+
+def parse_manual(text: str) -> tuple[Any, str, str | None]:
+    """User input -> (value, vtype, formula)."""
+    t = text.strip() if text is not None else ""
+    if t.startswith("="):
+        return None, "empty", t[1:]
+    if t.upper() in ("TRUE", "FALSE"):
+        return t.upper() == "TRUE", "bool", None
+    if t == "":
+        return None, "empty", None
+    try:
+        if t.lstrip("-").isdigit():
+            return int(t), "number", None
+        return float(t), "number", None
+    except ValueError:
+        return text, "string", None
+
+
+class ExcelMergeSession(MergeSession):
+    format = "excel"
+
+    def __init__(self, base: Workbook | None, ours: Workbook, theirs: Workbook, path: str = "",
+                 options: dict | None = None):
+        super().__init__(path)
+        self.opts = options or {}
+        self.o = ours
+        self.t = theirs
+        self.b = base if base is not None else self._empty_like(ours)
+        self.base_missing = base is None
+        self.sheets: dict[str, OutSheet] = {}
+        self.order: list[str] = []
+        self.side_sheet: dict[str, dict[str, Sheet]] = {"b": {}, "o": {}, "t": {}}
+        self.struct: dict[str, tuple[str, AxisMap, AxisMap]] = {}   # key -> (side, rmap, cmap)
+        self.names: dict[tuple, tuple[DefinedName, str]] = {}      # key -> (name, origin)
+        self.wb_props: dict = dict(ours.wb_props)
+        self.wb_protection: dict | None = ours.wb_protection
+        self.calc_props: dict = dict(ours.calc_props)
+        self.core_props: dict = dict(ours.core_props)
+        self.parts: dict[str, bytes | None] = {}        # opaque part decisions (path -> bytes|None=delete)
+        self.part_origin: dict[str, str] = {}
+        self._note_count = 0
+        if ours.has_macros or theirs.has_macros:
+            self.warnings.append("Workbook contains VBA macros. Macros are preserved as binary parts and are never executed.")
+        self._run()
+
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _empty_like(wb: Workbook) -> Workbook:
+        e = Workbook(label="base (none)", package=wb.package, fmt=wb.fmt,
+                     workbook_part=wb.workbook_part, workbook_xml=wb.workbook_xml)
+        e.styles = wb.styles
+        e.wb_skeleton = wb.wb_skeleton
+        return e
+
+    def note(self, side: str, text: str, sheet: str | None = None, ref: str | None = None):
+        self._note_count += 1
+        if self._note_count <= MAX_NOTES:
+            self.notes.append(MergeNote(SIDE_NAME.get(side, side), text, sheet, ref))
+        elif self._note_count == MAX_NOTES + 1:
+            self.notes.append(MergeNote("both", "... further automatic changes omitted from the report"))
+
+    def conflict(self, **kw) -> Conflict:
+        c = Conflict(**kw)
+        self.conflicts.append(c)
+        return c
+
+    # ------------------------------------------------------------------
+    # formula translation between version spaces
+    # ------------------------------------------------------------------
+    def side_name(self, side: str, key: str) -> str | None:
+        s = self.side_sheet[side].get(key)
+        return s.name if s else None
+
+    def out_name(self, key: str) -> str | None:
+        os_ = self.sheets.get(key)
+        return os_.name if os_ else None
+
+    def project_base(self, formula: str | None, side: str, fkey: str) -> str | None:
+        """Express a base formula in ``side``'s coordinate & naming space."""
+        if formula is None:
+            return None
+        f = formula
+        bname = self.side_name("b", fkey) or ""
+        for key, (sside, rmap, cmap) in self.struct.items():
+            if sside in (side, "both"):
+                tgt = self.side_name("b", key)
+                if tgt:
+                    f = fx.remap_axes(f, bname, tgt, rmap.map, cmap.map)
+        ren = {}
+        for key, s in self.side_sheet["b"].items():
+            sn = self.side_name(side, key)
+            if sn and sn != s.name:
+                ren[s.name] = sn
+        return fx.rename_sheets(f, ren)
+
+    def to_output(self, formula: str | None, origin: str | None, fkey: str) -> str | None:
+        """Express a formula that came from ``origin`` in the output space."""
+        if formula is None or origin in (None, "m"):
+            return formula
+        if origin == "b":
+            side_space = "b"
+        else:
+            side_space = origin
+        f = formula
+        fname = self.side_name(side_space, fkey) or self.out_name(fkey) or ""
+        for key, (sside, rmap, cmap) in self.struct.items():
+            if side_space == "b" or (sside != side_space and sside != "both"):
+                tgt = self.side_name(side_space, key)
+                if tgt:
+                    f = fx.remap_axes(f, fname, tgt, rmap.map, cmap.map)
+        ren = {}
+        for key, s in self.side_sheet[side_space].items():
+            on = self.out_name(key)
+            if on and on != s.name:
+                ren[s.name] = on
+        return fx.rename_sheets(f, ren)
+
+    def _ckey(self, cell: Cell | None, formula: str | None = None):
+        if cell is None:
+            return None
+        if formula is not None and cell.formula is not None:
+            return ("f", formula.strip(), cell.fkind if cell.fkind in ("array", "dataTable") else "normal")
+        return cell.content_key()
+
+    # ------------------------------------------------------------------
+    def _run(self):
+        b, o, t = self.b, self.o, self.t
+        pairs_o = {id(x): y for x, y in match_sheets(b.sheets, o.sheets) if x is not None}
+        pairs_t = {id(x): y for x, y in match_sheets(b.sheets, t.sheets) if x is not None}
+        triples: list[tuple[str, Sheet | None, Sheet | None, Sheet | None]] = []
+        n = 0
+        used_o, used_t = set(), set()
+        for bs in b.sheets:
+            n += 1
+            os_, ts = pairs_o.get(id(bs)), pairs_t.get(id(bs))
+            if os_ is not None:
+                used_o.add(id(os_))
+            if ts is not None:
+                used_t.add(id(ts))
+            triples.append((f"k{n}", bs, os_, ts))
+        added_o = [s for s in o.sheets if id(s) not in used_o]
+        added_t = [s for s in t.sheets if id(s) not in used_t]
+        t_by_name = {s.name: s for s in added_t}
+        for s in added_o:
+            n += 1
+            other = t_by_name.pop(s.name, None)
+            if other is not None:
+                used_t.add(id(other))
+            triples.append((f"k{n}", None, s, other))
+        for s in added_t:
+            if id(s) in used_t:
+                continue
+            n += 1
+            triples.append((f"k{n}", None, None, s))
+        for key, bs, os_, ts in triples:
+            if bs is not None:
+                self.side_sheet["b"][key] = bs
+            if os_ is not None:
+                self.side_sheet["o"][key] = os_
+            if ts is not None:
+                self.side_sheet["t"][key] = ts
+
+        # structure first (formula translation needs every sheet's maps)
+        aligned: dict[str, tuple] = {}
+        for key, bs, os_, ts in triples:
+            if bs is not None and os_ is not None and ts is not None and bs.kind == "worksheet":
+                rm_o, cm_o = align_sheets(bs.cells, os_.cells)
+                rm_t, cm_t = align_sheets(bs.cells, ts.cells)
+                aligned[key] = (rm_o, cm_o, rm_t, cm_t)
+                so = not (rm_o.is_identity and cm_o.is_identity)
+                st = not (rm_t.is_identity and cm_t.is_identity)
+                if so and st:
+                    if rm_o.signature() == rm_t.signature() and cm_o.signature() == cm_t.signature():
+                        self.struct[key] = ("both", rm_o, cm_o)
+                    else:
+                        self.struct[key] = ("conflict", rm_o, cm_o)
+                elif so:
+                    self.struct[key] = ("o", rm_o, cm_o)
+                elif st:
+                    self.struct[key] = ("t", rm_t, cm_t)
+
+        for key, bs, os_, ts in triples:
+            self._merge_sheet_triple(key, bs, os_, ts, aligned.get(key))
+        # struct entries marked "conflict" are not used for formula projection
+        for key in [k for k, v in self.struct.items() if v[0] == "conflict"]:
+            del self.struct[key]
+
+        self._merge_order(triples)
+        self._merge_names()
+        self._merge_workbook_props()
+        self._merge_parts()
+
+    # ------------------------------------------------------------------
+    # sheets
+    # ------------------------------------------------------------------
+    def _new_out(self, key: str, s: Sheet, origin: str, ours_sheet: Sheet | None) -> OutSheet:
+        os_ = OutSheet(key=key, name=s.name, state=s.state, template=s, ours_sheet=ours_sheet, kind=s.kind,
+                       name_origin=origin)
+        os_.assign_from(s, origin)
+        self.sheets[key] = os_
+        return os_
+
+    def _merge_sheet_triple(self, key, bs, os_, ts, aligned):
+        if bs is None:
+            if os_ is not None and ts is not None:
+                # added on both sides with the same name
+                empty = Sheet(name=os_.name, sheet_id="", rid="", part=None, kind=os_.kind, src=self.o)
+                empty.skeleton = os_.skeleton if os_.skeleton == ts.skeleton else ""
+                self.side_sheet["b"][key] = empty
+                if os_.kind != "worksheet" or ts.kind != "worksheet":
+                    out = self._new_out(key, os_, "o", os_)
+                    if os_.skeleton != ts.skeleton:
+                        self._sheet_choice_conflict(out, os_, ts, "sheet_add_add",
+                                                    f"Sheet '{os_.name}' was added on both branches with different content")
+                    return
+                ident = AxisMap.identity(0)
+                self._merge_sheet(key, empty, os_, ts, (ident, ident, ident, ident))
+                del self.side_sheet["b"][key]
+                self.note("both", f"Sheet '{os_.name}' added on both branches; contents merged cell by cell", os_.name)
+                return
+            if os_ is not None:
+                self._new_out(key, os_, "o", os_)
+                return
+            self._new_out(key, ts, "t", None)
+            self.note("t", f"Added sheet '{ts.name}'", ts.name)
+            return
+        # sheet exists in base
+        if os_ is None and ts is None:
+            self.note("both", f"Sheet '{bs.name}' deleted on both branches", bs.name)
+            return
+        if ts is None:   # theirs deleted
+            if self._sheet_same(bs, os_):
+                self.note("t", f"Deleted sheet '{bs.name}'", bs.name)
+                return
+            out = self._new_out(key, os_, "o", os_)
+            c = self.conflict(category="sheet_delete_modify", sheet=os_.name,
+                              description=f"Sheet '{bs.name}' was deleted in theirs but modified in ours",
+                              base="exists", ours="modified", theirs="deleted",
+                              options=[CHOICE_OURS, CHOICE_THEIRS])
+            c.apply = lambda ch, mv, out=out: setattr(out, "removed", ch == CHOICE_THEIRS)
+            return
+        if os_ is None:  # ours deleted
+            if self._sheet_same(bs, ts):
+                self.note("o", f"Deleted sheet '{bs.name}' (kept ours' deletion)", bs.name)
+                return
+            out = self._new_out(key, ts, "t", None)
+            out.removed = True
+            c = self.conflict(category="sheet_delete_modify", sheet=ts.name,
+                              description=f"Sheet '{bs.name}' was deleted in ours but modified in theirs",
+                              base="exists", ours="deleted", theirs="modified",
+                              options=[CHOICE_OURS, CHOICE_THEIRS])
+            c.apply = lambda ch, mv, out=out: setattr(out, "removed", ch == CHOICE_OURS)
+            return
+        # present everywhere
+        if bs.kind != "worksheet":
+            out = self._new_out(key, os_, "o", os_)
+            sk = self._three(bs.skeleton, os_.skeleton, ts.skeleton)
+            if sk == "t":
+                out.assign_from(ts, "t")
+                out.ours_sheet = os_
+                self.note("t", f"Took theirs' version of {bs.kind} '{bs.name}'", bs.name)
+            elif sk == "conflict":
+                self._sheet_choice_conflict(out, os_, ts, "sheet_objects",
+                                            f"{bs.kind.capitalize()} '{bs.name}' changed on both branches")
+        else:
+            self._merge_sheet(key, bs, os_, ts, aligned)
+        out = self.sheets[key]
+        # name
+        nm = self._three(bs.name, os_.name, ts.name)
+        if nm == "t":
+            out.name = ts.name
+            out.name_origin = "t"
+            self.note("t", f"Renamed sheet '{bs.name}' to '{ts.name}'", ts.name)
+        elif nm == "conflict":
+            out.name = os_.name
+            c = self.conflict(category="sheet_rename", sheet=os_.name,
+                              description=f"Sheet '{bs.name}' renamed differently on both branches",
+                              base=bs.name, ours=os_.name, theirs=ts.name,
+                              options=[CHOICE_OURS, CHOICE_THEIRS, CHOICE_BASE, CHOICE_MANUAL])
+
+            def apply(ch, mv, out=out, b=bs.name, o=os_.name, t=ts.name):
+                out.name = {"ours": o, "theirs": t, "base": b}.get(ch, mv)
+            c.apply = apply
+        # visibility
+        st = self._three(bs.state, os_.state, ts.state)
+        if st == "t":
+            out.state = ts.state
+            self.note("t", f"Sheet '{out.name}' visibility -> {ts.state}", out.name)
+        elif st == "conflict":
+            out.state = os_.state
+            c = self.conflict(category="sheet_visibility", sheet=out.name,
+                              description=f"Sheet '{bs.name}' visibility changed differently",
+                              base=bs.state, ours=os_.state, theirs=ts.state)
+            c.apply = lambda ch, mv, out=out, o=os_.state, t=ts.state: setattr(out, "state", o if ch == "ours" else t)
+
+    def _sheet_same(self, a: Sheet, b: Sheet) -> bool:
+        if a.kind != b.kind:
+            return False
+        if a.kind != "worksheet":
+            return a.skeleton == b.skeleton
+        if set(k for k, c in a.cells.items() if c.has_content or c.style_key() != a.src.styles.default_key) != \
+                set(k for k, c in b.cells.items() if c.has_content or c.style_key() != b.src.styles.default_key):
+            return False
+        for k, c in a.cells.items():
+            d = b.cells.get(k)
+            if d is None:
+                if c.has_content or c.style_key() != a.src.styles.default_key:
+                    return False
+                continue
+            if c.content_key() != d.content_key() or c.style_key() != d.style_key():
+                return False
+        return (a.merged == b.merged
+                and {k: v.sig for k, v in a.cond_formats.items()} == {k: v.sig for k, v in b.cond_formats.items()}
+                and {k: v.sig for k, v in a.validations.items()} == {k: v.sig for k, v in b.validations.items()}
+                and {k: norm_row_attrs(v, a.src) for k, v in a.rows.items()} == {k: norm_row_attrs(v, b.src) for k, v in b.rows.items()}
+                and {k: norm_row_attrs(v, a.src) for k, v in a.cols.items()} == {k: norm_row_attrs(v, b.src) for k, v in b.cols.items()}
+                and (a.protection or None) == (b.protection or None) and a.skeleton == b.skeleton)
+
+    @staticmethod
+    def _three(b, o, t) -> str:
+        """'same' | 'o' | 't' | 'conflict' - which side's value wins."""
+        if o == t:
+            return "same"
+        if o == b:
+            return "t"
+        if t == b:
+            return "o"
+        return "conflict"
+
+    def _sheet_choice_conflict(self, out: OutSheet, os_: Sheet | None, ts: Sheet, category: str, desc: str):
+        c = self.conflict(category=category, sheet=out.name, description=desc,
+                          base=None, ours="ours' sheet", theirs="theirs' sheet")
+
+        def apply(ch, mv, out=out, os_=os_, ts=ts):
+            if ch == CHOICE_THEIRS:
+                out.assign_from(ts, "t")
+            elif os_ is not None:
+                out.assign_from(os_, "o")
+        c.apply = apply
+
+    # ---- worksheet content -------------------------------------------
+    def _merge_sheet(self, key, bs: Sheet, os_: Sheet, ts: Sheet, aligned):
+        out = OutSheet(key=key, name=os_.name, state=os_.state, template=os_, ours_sheet=os_)
+        out.dv_attrs = dict(os_.dv_attrs)
+        self.sheets[key] = out
+        rm_o, cm_o, rm_t, cm_t = aligned
+        struct = self.struct.get(key)
+        name = os_.name
+        if struct and struct[0] == "conflict":
+            out.assign_from(os_, "o")
+            out.template = os_
+            c = self.conflict(category="structure", sheet=name,
+                              description=(f"Rows/columns were inserted or deleted differently on both branches in "
+                                           f"sheet '{bs.name}'. Choose which branch's version of the whole sheet to keep."),
+                              base=None,
+                              ours=_struct_desc(rm_o, cm_o), theirs=_struct_desc(rm_t, cm_t))
+            self._bind_sheet_choice(c, out, os_, ts)
+            return
+        T = "o"
+        if struct and struct[0] == "t":
+            T = "t"
+            out.template = ts
+        sides = {"o": (os_, rm_o, cm_o), "t": (ts, rm_t, cm_t)}
+        N = "t" if T == "o" else "o"
+        rmT, cmT = sides[T][1], sides[T][2]
+
+        # -- skeleton / template -----------------------------------------
+        sk = self._three(bs.skeleton, os_.skeleton, ts.skeleton)
+        if sk == "t":
+            out.template = ts
+            self.note("t", f"Took theirs' sheet objects/layout for '{name}' (drawings, links, page setup)", name)
+        elif sk == "conflict":
+            c = self.conflict(category="sheet_objects", sheet=name,
+                              description=(f"Sheet objects/layout of '{bs.name}' (drawings, charts anchors, hyperlinks, "
+                                           f"autofilter, page setup, extensions) changed on both branches; these cannot "
+                                           f"be combined automatically. Cell data is merged independently."),
+                              base=None, ours="ours' layout", theirs="theirs' layout")
+            c.apply = lambda ch, mv, out=out: setattr(out, "template", ts if ch == CHOICE_THEIRS else os_)
+        elif sk == "same" and T == "t":
+            out.template = ts
+
+        # -- cells --------------------------------------------------------
+        keys = set(bs.cells)
+        extra_T: list[tuple[int, int]] = []
+        for side in SIDES:
+            s, rm, cm = sides[side]
+            for (r, c) in s.cells:
+                br, bc = rm.inverse_map(r), cm.inverse_map(c)
+                if br is not None and bc is not None:
+                    keys.add((br, bc))
+                elif side == T:
+                    extra_T.append((r, c))
+        dflt = {"b": bs.src.styles.default_key, "o": os_.src.styles.default_key, "t": ts.src.styles.default_key}
+
+        for k in sorted(keys):
+            po = (rm_o.map(k[0]), cm_o.map(k[1]))
+            pt = (rm_t.map(k[0]), cm_t.map(k[1]))
+            po = None if None in po else po
+            pt = None if None in pt else pt
+            bc = bs.cells.get(k)
+            oc = os_.cells.get(po) if po else None
+            tc = ts.cells.get(pt) if pt else None
+            target = po if T == "o" else pt
+            # content facet (base projected into each side's space)
+            kb_o = self._ckey(bc, self.project_base(bc.formula if bc else None, "o", key))
+            kb_t = self._ckey(bc, self.project_base(bc.formula if bc else None, "t", key))
+            ko, kt = self._ckey(oc), self._ckey(tc)
+            ch_o = ko != kb_o and po is not None
+            ch_t = kt != kb_t and pt is not None
+            # style facet
+            sb = bc.style_key() if bc else dflt["b"]
+            so = oc.style_key() if oc else dflt["o"]
+            stt = tc.style_key() if tc else dflt["t"]
+            sch_o = so != sb and po is not None
+            sch_t = stt != sb and pt is not None
+
+            if target is None:
+                # the row/column was deleted by the structural side
+                n_cell, n_changed = (tc, ch_t or sch_t) if T == "o" else (oc, ch_o or sch_o)
+                if n_changed:
+                    nref = a1(*(pt if T == "o" else po))
+                    c = self.conflict(
+                        category="structure", sheet=name, ref=nref,
+                        description=(f"{SIDE_NAME[T].capitalize()} deleted the row/column containing {bs.name}!{a1(*k)}, "
+                                     f"but {SIDE_NAME[N]} modified that cell. Keeping {SIDE_NAME[N]}'s change requires "
+                                     f"taking {SIDE_NAME[N]}'s whole sheet."),
+                        base=describe_cell(bc), ours=describe_cell(oc) if po else "(row/column deleted)",
+                        theirs=describe_cell(tc) if pt else "(row/column deleted)")
+                    self._bind_sheet_choice(c, out, os_, ts)
+                continue
+
+            # decide content
+            if not ch_o and not ch_t:
+                content, corigin = (oc, "o") if T == "o" else (tc, "t")
+            elif ch_o and not ch_t:
+                content, corigin = oc, "o"
+            elif ch_t and not ch_o:
+                content, corigin = tc, "t"
+            elif ko == kt:
+                content, corigin = oc, "o"
+            else:
+                content, corigin = oc, "conflict"
+            # decide style
+            if not sch_o and not sch_t:
+                scell, sorigin = (oc, "o") if T == "o" else (tc, "t")
+            elif sch_o and not sch_t:
+                scell, sorigin = oc, "o"
+            elif sch_t and not sch_o:
+                scell, sorigin = tc, "t"
+            elif so == stt:
+                scell, sorigin = oc, "o"
+            else:
+                scell, sorigin = oc, "conflict"
+
+            cell = self._compose(content, "o" if corigin == "conflict" else corigin, scell, target)
+            if cell is not None:
+                out.cells[target] = cell
+            ref_out = a1(*target)
+            if (corigin == "t" and ch_t) or (corigin == "o" and ch_o and T == "t"):
+                self.note(corigin, f"{name}!{ref_out}: {describe_cell(bc)!r} -> {describe_cell(content)!r}", name, ref_out)
+            if sorigin == "t" and sch_t:
+                self.note("t", f"{name}!{ref_out}: formatting from theirs", name, ref_out)
+
+            if corigin == "conflict":
+                is_formula = any(x is not None and x.formula is not None for x in (bc, oc, tc))
+                cat = "formula" if is_formula else "cell_value"
+                c = self.conflict(category=cat, sheet=name, ref=ref_out,
+                                  description=f"{name}!{ref_out} changed differently on both branches",
+                                  base=describe_cell(bc), ours=describe_cell(oc), theirs=describe_cell(tc),
+                                  options=[CHOICE_OURS, CHOICE_THEIRS, CHOICE_BASE, CHOICE_MANUAL])
+                c.apply = self._content_applier(out, target, {"o": oc, "t": tc, "b": bc})
+            if sorigin == "conflict":
+                fo = oc.style_flat() if oc else os_.src.styles.resolved(0)
+                ft = tc.style_flat() if tc else ts.src.styles.resolved(0)
+                fb = bc.style_flat() if bc else bs.src.styles.resolved(0)
+                c = self.conflict(category="format", sheet=name, ref=ref_out,
+                                  description=f"{name}!{ref_out} formatting changed differently on both branches",
+                                  base=_style_show(fb, fo, ft), ours=_style_show(fo, fb, ft), theirs=_style_show(ft, fb, fo),
+                                  options=[CHOICE_OURS, CHOICE_THEIRS, CHOICE_BASE])
+                c.apply = self._style_applier(out, target, {"o": oc, "t": tc, "b": bc})
+
+        # cells in rows/columns inserted by the structural side
+        for pos in extra_T:
+            cell = sides[T][0].cells[pos]
+            out.cells[pos] = _with_origin(cell, T)
+        if extra_T and T == "t":
+            self.note("t", f"{name}: {len(extra_T)} cells in inserted rows/columns taken from theirs", name)
+
+        # -- row & column attributes ------------------------------------
+        self._merge_axis_attrs(out, "rows", bs, os_, ts, rm_o, rm_t, T)
+        self._merge_axis_attrs(out, "cols", bs, os_, ts, cm_o, cm_t, T)
+
+        # -- keyed collections --------------------------------------------
+        structural = struct is not None
+        self._merge_merged(out, bs, os_, ts, T, structural)
+        self._merge_keyed(out, "cond", "conditional_format", "conditional formatting",
+                          bs.cond_formats, os_.cond_formats, ts.cond_formats, T, structural)
+        self._merge_keyed(out, "dv", "data_validation", "data validation",
+                          bs.validations, os_.validations, ts.validations, T, structural)
+        # protection
+        pr = self._three(bs.protection, os_.protection, ts.protection)
+        out.protection = os_.protection
+        if pr == "t":
+            out.protection = ts.protection
+            self.note("t", f"{name}: sheet protection " + ("removed" if not ts.protection else "updated"), name)
+        elif pr == "conflict":
+            c = self.conflict(category="protection", sheet=name,
+                              description=f"Sheet protection of '{name}' changed differently on both branches",
+                              base=bs.protection, ours=os_.protection, theirs=ts.protection)
+            c.apply = lambda ch, mv, out=out: setattr(out, "protection", ts.protection if ch == CHOICE_THEIRS else os_.protection)
+
+    def _bind_sheet_choice(self, c: Conflict, out: OutSheet, os_: Sheet, ts: Sheet):
+        def apply(ch, mv):
+            if ch == CHOICE_THEIRS:
+                out.assign_from(ts, "t")
+                out.template = ts
+            else:
+                out.assign_from(os_, "o")
+                out.template = os_
+        c.apply = apply
+
+    def _compose(self, content: Cell | None, corigin: str, scell: Cell | None, pos) -> Cell | None:
+        has_content = content is not None and content.has_content
+        if not has_content:
+            if scell is None or scell.style_key() == (scell.style_src or scell.src).styles.default_key:
+                return None
+            c = Cell(pos[0], pos[1], style=scell.style, src=scell.src, style_src=scell.style_src or scell.src)
+            c.origin = corigin  # type: ignore[attr-defined]
+            return c
+        c = _with_origin(content, corigin, row=pos[0], col=pos[1])
+        if scell is None:
+            c.style, c.style_src = 0, self.o
+        else:
+            c.style, c.style_src = scell.style, scell.style_src or scell.src
+        return c
+
+    def _content_applier(self, out: OutSheet, pos, cells: dict[str, Cell | None]):
+        def apply(ch, mv):
+            cur = out.cells.get(pos)
+            style_cell = cur
+            if ch == CHOICE_MANUAL:
+                val, vtype, form = parse_manual(mv)
+                c = Cell(pos[0], pos[1], value=val, vtype=vtype, formula=form,
+                         fkind="normal" if form is not None else None, src=self.o)
+                c.vraw = None
+                c.origin = "m"  # type: ignore[attr-defined]
+                if style_cell is not None:
+                    c.style, c.style_src = style_cell.style, style_cell.style_src or style_cell.src
+                if c.has_content or (style_cell is not None):
+                    out.cells[pos] = c
+                else:
+                    out.cells.pop(pos, None)
+                return
+            side = {"ours": "o", "theirs": "t", "base": "b"}[ch]
+            src_cell = cells[side]
+            new = self._compose(src_cell, side, style_cell, pos)
+            if new is None:
+                out.cells.pop(pos, None)
+            else:
+                out.cells[pos] = new
+        return apply
+
+    def _style_applier(self, out: OutSheet, pos, cells: dict[str, Cell | None]):
+        def apply(ch, mv):
+            side = {"ours": "o", "theirs": "t", "base": "b"}[ch]
+            scell = cells[side]
+            cur = out.cells.get(pos)
+            if cur is None:
+                new = self._compose(None, side, scell, pos)
+                if new is not None:
+                    out.cells[pos] = new
+                return
+            if scell is None:
+                cur.style, cur.style_src = 0, self.o
+            else:
+                cur.style, cur.style_src = scell.style, scell.style_src or scell.src
+        return apply
+
+    def _merge_axis_attrs(self, out: OutSheet, attr: str, bs, os_, ts, m_o: AxisMap, m_t: AxisMap, T: str):
+        b, o, t = getattr(bs, attr), getattr(os_, attr), getattr(ts, attr)
+        label = "row" if attr == "rows" else "column"
+        fmt = str if attr == "rows" else col_letter
+        result: dict[int, tuple[dict, Workbook]] = {}
+        idx = set(b)
+        for i in o:
+            bi = m_o.inverse_map(i)
+            if bi is not None:
+                idx.add(bi)
+            elif T == "o":
+                result[i] = (o[i], os_.src)
+        for i in t:
+            bi = m_t.inverse_map(i)
+            if bi is not None:
+                idx.add(bi)
+            elif T == "t":
+                result[i] = (t[i], ts.src)
+        mT = m_o if T == "o" else m_t
+        for i in sorted(idx):
+            io_, it = m_o.map(i), m_t.map(i)
+            target = mT.map(i)
+            if target is None:
+                continue
+            nb = norm_row_attrs(b.get(i), bs.src)
+            no = norm_row_attrs(o.get(io_), os_.src) if io_ is not None else nb
+            nt = norm_row_attrs(t.get(it), ts.src) if it is not None else nb
+            w = self._three(nb, no, nt)
+            if w == "same" or w == "o":
+                src_attrs, wb = (o.get(io_), os_.src) if T == "o" or w == "o" else (t.get(it), ts.src)
+                if w == "same" and T == "t":
+                    src_attrs, wb = t.get(it), ts.src
+                if src_attrs:
+                    result[target] = (src_attrs, wb)
+            elif w == "t":
+                if t.get(it):
+                    result[target] = (t[it], ts.src)
+                self.note("t", f"{out.name}: {label} {fmt(target)} attributes (size/hidden/format) from theirs", out.name)
+            else:
+                if o.get(io_):
+                    result[target] = (o[io_], os_.src)
+                c = self.conflict(category="row_col", sheet=out.name, ref=fmt(target),
+                                  description=f"{out.name}: {label} {fmt(target)} size/visibility/format changed differently",
+                                  base=nb or None, ours=no or None, theirs=nt or None)
+
+                def apply(ch, mv, target=target, oa=o.get(io_), ta=t.get(it)):
+                    v = ta if ch == CHOICE_THEIRS else oa
+                    d = getattr(out, attr)
+                    if v:
+                        d[target] = (v, ts.src if ch == CHOICE_THEIRS else os_.src)
+                    else:
+                        d.pop(target, None)
+                c.apply = apply
+        setattr(out, attr, result)
+
+    def _merge_merged(self, out: OutSheet, bs, os_, ts, T, structural):
+        b, o, t = bs.merged, os_.merged, ts.merged
+        if structural:
+            n_set = t if T == "o" else o
+            out.merged = set(o if T == "o" else t)
+            if n_set != b:
+                c = self.conflict(category="merged_cells", sheet=out.name,
+                                  description=f"{out.name}: merged cells changed on one branch while rows/columns were "
+                                              f"inserted/deleted on the other",
+                                  base=sorted(b), ours=sorted(o), theirs=sorted(t))
+                c.apply = lambda ch, mv: setattr(out, "merged", set(t if ch == CHOICE_THEIRS else o))
+            return
+        added = (o - b) | (t - b)
+        removed = (b - o) | (b - t)
+        result = (b - removed) | added
+        out.merged = result
+        ao, at = o - b, t - b
+        clash = [(x, y) for x in ao for y in at if x != y and ranges_overlap(x, y)]
+        clash += [(x, y) for x in ao for y in (t & b) - (b - o) if x != y and ranges_overlap(x, y) and y in result]
+        if clash:
+            c = self.conflict(category="merged_cells", sheet=out.name,
+                              description=f"{out.name}: overlapping merged ranges added on both branches",
+                              base=sorted(b), ours=sorted(o), theirs=sorted(t))
+            c.apply = lambda ch, mv: setattr(out, "merged", set(t if ch == CHOICE_THEIRS else o))
+        elif at - ao:
+            self.note("t", f"{out.name}: merged ranges {', '.join(sorted(at - ao))} from theirs", out.name)
+
+    def _merge_keyed(self, out: OutSheet, attr: str, category: str, label: str,
+                     b: dict[str, RuleSet], o: dict[str, RuleSet], t: dict[str, RuleSet], T: str, structural: bool):
+        sig = lambda d: {k: v.sig for k, v in d.items()}  # noqa: E731
+        if structural:
+            n_d = t if T == "o" else o
+            setattr(out, attr, dict(o if T == "o" else t))
+            if sig(n_d) != sig(b):
+                c = self.conflict(category=category, sheet=out.name,
+                                  description=f"{out.name}: {label} changed on one branch while rows/columns were "
+                                              f"inserted/deleted on the other",
+                                  base=[v.desc for v in b.values()], ours=[v.desc for v in o.values()],
+                                  theirs=[v.desc for v in t.values()])
+                c.apply = lambda ch, mv: setattr(out, attr, dict(t if ch == CHOICE_THEIRS else o))
+            return
+        result: dict[str, RuleSet] = {}
+        for k in sorted(set(b) | set(o) | set(t)):
+            bv, ov, tv = b.get(k), o.get(k), t.get(k)
+            w = self._three(bv.sig if bv else None, ov.sig if ov else None, tv.sig if tv else None)
+            if w in ("same", "o"):
+                if ov is not None:
+                    result[k] = ov
+            elif w == "t":
+                if tv is not None:
+                    result[k] = tv
+                self.note("t", f"{out.name}: {label} on {k} " + ("removed" if tv is None else "from theirs"), out.name, k)
+            else:
+                if ov is not None:
+                    result[k] = ov
+                c = self.conflict(category=category, sheet=out.name, ref=k,
+                                  description=f"{out.name}: {label} on {k} changed differently on both branches",
+                                  base=bv.desc if bv else None, ours=ov.desc if ov else None,
+                                  theirs=tv.desc if tv else None, options=[CHOICE_OURS, CHOICE_THEIRS, CHOICE_BASE])
+
+                def apply(ch, mv, k=k, bv=bv, ov=ov, tv=tv):
+                    d = getattr(out, attr)
+                    v = {"ours": ov, "theirs": tv, "base": bv}[ch]
+                    if v is None:
+                        d.pop(k, None)
+                    else:
+                        d[k] = v
+                c.apply = apply
+        setattr(out, attr, result)
+
+    # ------------------------------------------------------------------
+    # workbook level
+    # ------------------------------------------------------------------
+    def _merge_order(self, triples):
+        live = [k for k, *_ in triples if k in self.sheets]
+        b_order = [k for s in self.b.sheets for k, v in self.side_sheet["b"].items() if v is s]
+        o_order = [k for s in self.o.sheets for k, v in self.side_sheet["o"].items() if v is s]
+        t_order = [k for s in self.t.sheets for k, v in self.side_sheet["t"].items() if v is s]
+        common = [k for k in b_order if k in o_order and k in t_order]
+        cb = common
+        co = [k for k in o_order if k in common]
+        ct = [k for k in t_order if k in common]
+        w = self._three(cb, co, ct)
+
+        def build(base_seq):
+            res = list(base_seq)
+            for seq in (o_order, t_order):
+                prev = None
+                for k in seq:
+                    if k in res:
+                        prev = k
+                        continue
+                    pos = res.index(prev) + 1 if prev in res else 0
+                    res.insert(pos, k)
+                    prev = k
+            return [k for k in res if k in live] + [k for k in live if k not in res]
+
+        self.order = build(ct if w == "t" else co)
+        if w == "t":
+            self.note("t", "Sheet order from theirs")
+        elif w == "conflict":
+            names = lambda seq: [self.sheets[k].name if k in self.sheets else k for k in seq]  # noqa: E731
+            c = self.conflict(category="sheet_order", description="Sheets were reordered differently on both branches",
+                              base=names(cb), ours=names(co), theirs=names(ct))
+            c.apply = lambda ch, mv: setattr(self, "order", build(ct if ch == CHOICE_THEIRS else co))
+
+    def _name_key(self, side: str, d: DefinedName):
+        if d.scope is None:
+            return (d.name.lower(), None)
+        for k, s in self.side_sheet[side].items():
+            if s.name == d.scope:
+                return (d.name.lower(), k)
+        return (d.name.lower(), "?" + d.scope)
+
+    def _merge_names(self):
+        sides = {s: {self._name_key(s, d): d for d in wb.names.values()}
+                 for s, wb in (("b", self.b), ("o", self.o), ("t", self.t))}
+        b, o, t = sides["b"], sides["o"], sides["t"]
+        for k in sorted(set(b) | set(o) | set(t), key=lambda x: (x[0], x[1] or "")):
+            bv, ov, tv = b.get(k), o.get(k), t.get(k)
+            pb_o = (self.project_base(bv.value, "o", "") if bv else None, bv.sig()[1] if bv else None)
+            pb_t = (self.project_base(bv.value, "t", "") if bv else None, bv.sig()[1] if bv else None)
+            ko = (ov.value, ov.sig()[1]) if ov else None
+            kt = (tv.value, tv.sig()[1]) if tv else None
+            chg_o = ko != (pb_o if bv else None)
+            chg_t = kt != (pb_t if bv else None)
+            label = (ov or tv or bv).name
+            if not chg_o and not chg_t:
+                if ov:
+                    self.names[k] = (ov, "o")
+            elif chg_o and not chg_t:
+                if ov:
+                    self.names[k] = (ov, "o")
+            elif chg_t and not chg_o:
+                if tv:
+                    self.names[k] = (tv, "t")
+                self.note("t", f"Named range {label} " + ("removed" if tv is None else f"= {tv.value}"))
+            elif ko == kt:
+                if ov:
+                    self.names[k] = (ov, "o")
+            else:
+                if ov:
+                    self.names[k] = (ov, "o")
+                c = self.conflict(category="defined_name", ref=label,
+                                  description=f"Named range '{label}' changed differently on both branches",
+                                  base=bv.value if bv else None, ours=ov.value if ov else None,
+                                  theirs=tv.value if tv else None,
+                                  options=[CHOICE_OURS, CHOICE_THEIRS, CHOICE_BASE, CHOICE_MANUAL])
+
+                def apply(ch, mv, k=k, bv=bv, ov=ov, tv=tv):
+                    if ch == CHOICE_MANUAL:
+                        tmpl = ov or tv or bv
+                        self.names[k] = (DefinedName(tmpl.name, tmpl.scope, mv.lstrip("="), dict(tmpl.attrs)), "m")
+                        return
+                    v, origin = {"ours": (ov, "o"), "theirs": (tv, "t"), "base": (bv, "b")}[ch]
+                    if v is None:
+                        self.names.pop(k, None)
+                    else:
+                        self.names[k] = (v, origin)
+                c.apply = apply
+
+    def _merge_attr_dict(self, label: str, category: str, b: dict | None, o: dict | None, t: dict | None,
+                         setter, ignore: set = frozenset()):
+        """Attribute-level three-way merge of a flat dict."""
+        if b is None and o is None and t is None:
+            return
+        bb, oo, tt = b or {}, o or {}, t or {}
+        res = dict(oo)
+        changed = False
+        for k in sorted(set(bb) | set(oo) | set(tt)):
+            if k in ignore:
+                continue
+            w = self._three(bb.get(k), oo.get(k), tt.get(k))
+            if w == "t":
+                changed = True
+                if tt.get(k) is None:
+                    res.pop(k, None)
+                else:
+                    res[k] = tt[k]
+                self.note("t", f"{label}: {k} = {tt.get(k)!r}")
+            elif w == "conflict":
+                c = self.conflict(category=category, ref=k,
+                                  description=f"{label}: '{k}' changed differently on both branches",
+                                  base=bb.get(k), ours=oo.get(k), theirs=tt.get(k),
+                                  options=[CHOICE_OURS, CHOICE_THEIRS, CHOICE_BASE])
+
+                def apply(ch, mv, k=k):
+                    cur = self._getters[label]()
+                    cur = dict(cur or {})
+                    v = {"ours": oo.get(k), "theirs": tt.get(k), "base": bb.get(k)}[ch]
+                    if v is None:
+                        cur.pop(k, None)
+                    else:
+                        cur[k] = v
+                    setter(cur or None)
+                c.apply = apply
+        if changed:
+            setter(res or None)
+        elif o is None and t is not None and b is None:
+            setter(dict(tt))
+
+    def _merge_workbook_props(self):
+        self._getters = {
+            "Workbook properties": lambda: self.wb_props,
+            "Workbook protection": lambda: self.wb_protection,
+            "Calculation properties": lambda: self.calc_props,
+            "Document properties": lambda: self.core_props,
+        }
+        self._merge_attr_dict("Workbook properties", "workbook_metadata", self.b.wb_props, self.o.wb_props,
+                              self.t.wb_props, lambda v: setattr(self, "wb_props", v or {}))
+        self._merge_attr_dict("Workbook protection", "workbook_metadata", self.b.wb_protection,
+                              self.o.wb_protection, self.t.wb_protection, lambda v: setattr(self, "wb_protection", v))
+        self._merge_attr_dict("Calculation properties", "workbook_metadata", self.b.calc_props, self.o.calc_props,
+                              self.t.calc_props, lambda v: setattr(self, "calc_props", v or {}),
+                              ignore={"calcId", "fullCalcOnLoad"})
+        self._merge_attr_dict("Document properties", "workbook_metadata", self.b.core_props, self.o.core_props,
+                              self.t.core_props, lambda v: setattr(self, "core_props", v or {}),
+                              ignore=_VOLATILE_CORE | {"created"})
+        # workbook-level structures we do not model (external refs, pivot caches ...)
+        if not self.base_missing:
+            w = self._three(self.b.wb_skeleton, self.o.wb_skeleton, self.t.wb_skeleton)
+        else:
+            w = "same" if self.o.wb_skeleton == self.t.wb_skeleton else "conflict"
+        if w in ("t", "conflict"):
+            self.conflict(
+                category="unsupported",
+                description=("Theirs changed workbook-level structures that cannot be merged automatically "
+                             "(external links, pivot caches, workbook relationships or extensions). Choosing "
+                             "'ours' keeps ours' versions of these structures and discards theirs' change to them; "
+                             "alternatively take theirs' whole file."),
+                base=None, ours="ours' workbook structures", theirs="theirs' workbook structures (not mergeable)",
+                options=[CHOICE_OURS])
+
+    def _merge_parts(self):
+        b, o, t = self.b.opaque_parts if not self.base_missing else {}, self.o.opaque_parts, self.t.opaque_parts
+        for p in sorted(set(b) | set(o) | set(t)):
+            w = self._three(b.get(p), o.get(p), t.get(p))
+            if w in ("same", "o"):
+                continue
+            kind = part_kind(p)
+            if w == "t":
+                data = self.t.package.get(p) if t.get(p) else None
+                self.parts[p] = data
+                self.part_origin[p] = "t"
+                self.note("t", f"{kind.capitalize()} part {p} " + ("removed" if data is None else
+                                                                    "added" if p not in o else "updated") + " from theirs")
+            else:
+                c = self.conflict(category="part", ref=p,
+                                  description=f"{kind.capitalize()} part '{p}' changed differently on both branches "
+                                              f"(binary content cannot be merged)",
+                                  base="present" if b.get(p) else "absent",
+                                  ours="modified" if o.get(p) else "deleted",
+                                  theirs="modified" if t.get(p) else "deleted")
+
+                def apply(ch, mv, p=p):
+                    if ch == CHOICE_THEIRS:
+                        self.parts[p] = self.t.package.get(p)
+                        self.part_origin[p] = "t"
+                    else:
+                        self.parts.pop(p, None)
+                        self.part_origin.pop(p, None)
+                c.apply = apply
+
+    # ------------------------------------------------------------------
+    # output
+    # ------------------------------------------------------------------
+    def build_output(self, allow_unresolved: bool = False) -> bytes:
+        if self.whole_file_choice == CHOICE_OURS:
+            return self.o.package.to_bytes() if not self.opts.get("ours_bytes") else self.opts["ours_bytes"]
+        if self.whole_file_choice == CHOICE_THEIRS:
+            return self.t.package.to_bytes() if not self.opts.get("theirs_bytes") else self.opts["theirs_bytes"]
+        if self.unresolved and not allow_unresolved:
+            raise ValueError(f"{len(self.unresolved)} conflict(s) are unresolved")
+        from binarygit.formats.excel.writer import write_merged
+        return write_merged(self)
+
+    def validate(self, data: bytes) -> ValidationReport:
+        from binarygit.formats.excel.validate import validate_output
+        return validate_output(data, self)
+
+    def to_dict(self) -> dict:
+        d = super().to_dict()
+        d["sheets"] = [{"name": self.sheets[k].name, "removed": self.sheets[k].removed} for k in self.order
+                       if k in self.sheets]
+        d["features"] = {"ours": self.o.features, "theirs": self.t.features}
+        return d
+
+
+def _struct_desc(rm: AxisMap, cm: AxisMap) -> str:
+    parts = []
+    if rm.inserted:
+        parts.append(f"rows inserted at {', '.join(map(str, rm.inserted[:8]))}")
+    if rm.deleted:
+        parts.append(f"rows deleted at {', '.join(map(str, rm.deleted[:8]))}")
+    if cm.inserted:
+        parts.append(f"columns inserted at {', '.join(col_letter(c) for c in cm.inserted[:8])}")
+    if cm.deleted:
+        parts.append(f"columns deleted at {', '.join(col_letter(c) for c in cm.deleted[:8])}")
+    return "; ".join(parts) or "no structural change"
+
+
+def _style_show(mine: dict, *others: dict) -> dict:
+    keys = set()
+    for o in others:
+        keys |= set(style_delta(mine, o))
+    return {k: mine.get(k) for k in sorted(keys)}

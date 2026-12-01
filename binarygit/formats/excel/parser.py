@@ -1,0 +1,416 @@
+"""Parse an .xlsx/.xlsm package into the structured ``Workbook`` model.
+
+Parsing is read-only and never executes anything (VBA is just an opaque
+binary part)."""
+
+from __future__ import annotations
+
+import json
+import posixpath
+import re
+import xml.etree.ElementTree as ET
+
+from binarygit.core.errors import CorruptFileError, UnsupportedFormatError
+from binarygit.core.opc import Package
+from binarygit.core.xmlutil import canon, flatten, local, parse_xml, splice_children
+from binarygit.formats.excel import formula as fx
+from binarygit.formats.excel.model import (Cell, DefinedName, RuleSet, Sheet, TableInfo, Workbook,
+                                           sha1)
+from binarygit.formats.excel.refs import col_index, parse_ref
+from binarygit.formats.excel.styles import StyleSheet
+
+NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+NS_R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+RT = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
+
+WORKSHEET_ORDER = [
+    "sheetPr", "dimension", "sheetViews", "sheetFormatPr", "cols", "sheetData", "sheetCalcPr",
+    "sheetProtection", "protectedRanges", "scenarios", "autoFilter", "sortState", "dataConsolidate",
+    "customSheetViews", "mergeCells", "phoneticPr", "conditionalFormatting", "dataValidations",
+    "hyperlinks", "printOptions", "pageMargins", "pageSetup", "headerFooter", "rowBreaks", "colBreaks",
+    "customProperties", "cellWatches", "ignoredErrors", "smartTags", "drawing", "legacyDrawing",
+    "legacyDrawingHF", "drawingHF", "picture", "oleObjects", "controls", "webPublishItems",
+    "tableParts", "extLst",
+]
+WORKBOOK_ORDER = [
+    "fileVersion", "fileSharing", "workbookPr", "workbookProtection", "bookViews", "sheets",
+    "functionGroups", "externalReferences", "definedNames", "calcPr", "oleSize",
+    "customWorkbookViews", "pivotCaches", "smartTagPr", "smartTagTypes", "webPublishing",
+    "fileRecoveryPr", "webPublishObjects", "extLst",
+]
+# elements we model (and regenerate) - everything else is "skeleton"
+SHEET_MODELLED = ["dimension", "cols", "sheetData", "sheetProtection", "mergeCells",
+                  "conditionalFormatting", "dataValidations"]
+SHEET_VOLATILE = ["sheetViews"]          # selection / scroll position: ignored
+WB_MODELLED = ["workbookPr", "workbookProtection", "sheets", "definedNames", "calcPr"]
+WB_VOLATILE = ["bookViews", "fileVersion"]
+
+SHEET_REL_TYPES = {"worksheet", "chartsheet", "dialogsheet", "macrosheet"}
+_VOLATILE_CORE = {"modified", "lastModifiedBy", "revision", "lastPrinted"}
+_INT_RE = re.compile(r"^-?\d+$")
+
+
+def _num(text: str):
+    if _INT_RE.match(text):
+        try:
+            return int(text)
+        except ValueError:
+            pass
+    try:
+        return float(text)
+    except ValueError:
+        return text
+
+
+def _text_of(el: ET.Element) -> str:
+    """Concatenate <t> descendants, skipping phonetic runs."""
+    out = []
+    for ch in el:
+        ln = local(ch.tag)
+        if ln == "t":
+            out.append(ch.text or "")
+        elif ln == "r":
+            for t in ch:
+                if local(t.tag) == "t":
+                    out.append(t.text or "")
+    return "".join(out)
+
+
+def _is_rich(el: ET.Element) -> bool:
+    return any(local(ch.tag) in ("r", "rPh") for ch in el)
+
+
+def load_workbook(data: bytes, label: str = "workbook") -> Workbook:
+    pkg = Package.from_bytes(data, label)
+    try:
+        wb_part = pkg.main_part()
+    except CorruptFileError:
+        raise CorruptFileError(f"{label}: no workbook part found - not an Excel workbook")
+    ct = pkg.content_type(wb_part) or ""
+    if "spreadsheetml" not in ct and "ms-excel" not in ct:
+        raise UnsupportedFormatError(f"{label}: main part is not a spreadsheet ({ct or 'unknown type'})")
+    if "binary" in ct.lower():
+        raise UnsupportedFormatError(f"{label}: .xlsb binary workbooks cannot be merged")
+    fmt = "xlsm" if "macroEnabled" in ct else ("xltx" if "template" in ct else "xlsx")
+    wb_xml = pkg.get(wb_part)
+    if wb_xml is None:
+        raise CorruptFileError(f"{label}: workbook part {wb_part} missing")
+    wb = Workbook(label=label, package=pkg, fmt=fmt, workbook_part=wb_part, workbook_xml=wb_xml)
+    root = parse_xml(wb_xml, wb_part)
+    wb.wb_rels = pkg.rels(wb_part)
+    rels = {r.id: r for r in wb.wb_rels}
+
+    # styles & shared strings
+    for r in wb.wb_rels:
+        if r.short_type == "styles":
+            wb.styles_part = pkg.resolve(wb_part, r.target)
+        elif r.short_type == "sharedStrings":
+            wb.sst_part = pkg.resolve(wb_part, r.target)
+    wb.styles = StyleSheet(pkg.get(wb.styles_part) if wb.styles_part else None)
+    if wb.sst_part and pkg.get(wb.sst_part):
+        sroot = parse_xml(pkg.get(wb.sst_part), wb.sst_part)
+        for si in sroot:
+            if local(si.tag) == "si":
+                wb.sst.append((_text_of(si), si if _is_rich(si) else None))
+
+    # workbook.xml
+    sheet_names: list[str] = []
+    for el in root:
+        ln = local(el.tag)
+        if ln == "workbookPr":
+            wb.wb_props = dict(el.attrib)
+        elif ln == "workbookProtection":
+            wb.wb_protection = dict(el.attrib)
+        elif ln == "calcPr":
+            wb.calc_props = dict(el.attrib)
+        elif ln == "sheets":
+            for sh in el:
+                rid = sh.get(f"{{{NS_R}}}id", "")
+                rel = rels.get(rid)
+                part = pkg.resolve(wb_part, rel.target) if rel and rel.mode != "External" else None
+                kind = rel.short_type if rel else "worksheet"
+                s = Sheet(name=sh.get("name", ""), sheet_id=sh.get("sheetId", ""), rid=rid,
+                          part=part, kind=kind if kind in SHEET_REL_TYPES else "worksheet",
+                          state=sh.get("state", "visible"), src=wb)
+                wb.sheets.append(s)
+                sheet_names.append(s.name)
+    for el in root:
+        if local(el.tag) == "definedNames":
+            for dn in el:
+                attrs = dict(dn.attrib)
+                scope = None
+                if "localSheetId" in attrs:
+                    try:
+                        scope = sheet_names[int(attrs["localSheetId"])]
+                    except (ValueError, IndexError):
+                        scope = f"#{attrs['localSheetId']}"
+                d = DefinedName(attrs.get("name", ""), scope, dn.text or "", attrs)
+                wb.names[d.key] = d
+
+    skel = splice_children(wb_xml, {k: [] for k in WB_MODELLED + WB_VOLATILE}, WORKBOOK_ORDER)
+    non_sheet = sorted((r.type, r.target) for r in wb.wb_rels
+                       if r.short_type not in SHEET_REL_TYPES | {"calcChain"})
+    wb.wb_skeleton = sha1(skel + json.dumps(non_sheet).encode())
+
+    for s in wb.sheets:
+        if s.part is None:
+            continue
+        raw = pkg.get(s.part)
+        if raw is None:
+            wb.warnings.append(f"Sheet '{s.name}' references missing part {s.part}")
+            continue
+        s.raw = raw
+        s.rels = pkg.get(pkg.rels_path(s.part))
+        if s.kind == "worksheet":
+            _parse_worksheet(wb, s)
+        else:
+            s.skeleton = sha1(raw + (s.rels or b""))
+
+    # core properties
+    for r in pkg.rels(""):
+        if r.short_type == "core-properties":
+            core = pkg.get(pkg.resolve("", r.target))
+            if core:
+                croot = parse_xml(core, "core.xml")
+                for el in croot:
+                    wb.core_props[local(el.tag)] = el.text or ""
+
+    _scan_parts(wb)
+    return wb
+
+
+def _scan_parts(wb: Workbook) -> None:
+    pkg = wb.package
+    interpreted = {"[Content_Types].xml", wb.workbook_part, pkg.rels_path(wb.workbook_part)}
+    if wb.sst_part:
+        interpreted.add(wb.sst_part)
+    if wb.styles_part:
+        interpreted.add(wb.styles_part)
+    for s in wb.sheets:
+        if s.part:
+            interpreted.add(s.part)
+            interpreted.add(pkg.rels_path(s.part))
+    for r in wb.wb_rels:
+        if r.short_type == "calcChain":
+            interpreted.add(pkg.resolve(wb.workbook_part, r.target))
+    for r in pkg.rels(""):
+        if r.short_type in ("core-properties", "extended-properties"):
+            interpreted.add(pkg.resolve("", r.target))
+    feats: dict[str, int] = {}
+    for name, blob in pkg.parts.items():
+        low = name.lower()
+        if low.endswith("vbaproject.bin"):
+            feats["macros"] = feats.get("macros", 0) + 1
+        elif "/charts/chart" in low and low.endswith(".xml"):
+            feats["charts"] = feats.get("charts", 0) + 1
+        elif "/media/" in low:
+            feats["images"] = feats.get("images", 0) + 1
+        elif "/pivottables/" in low and low.endswith(".xml"):
+            feats["pivot_tables"] = feats.get("pivot_tables", 0) + 1
+        elif "/externallinks/" in low and low.endswith(".xml"):
+            feats["external_links"] = feats.get("external_links", 0) + 1
+        elif "/tables/" in low and low.endswith(".xml"):
+            feats["tables"] = feats.get("tables", 0) + 1
+        elif "/comments" in low and low.endswith(".xml"):
+            feats["comments"] = feats.get("comments", 0) + 1
+        elif "/slicers/" in low:
+            feats["slicers"] = feats.get("slicers", 0) + 1
+        if name not in interpreted:
+            wb.opaque_parts[name] = sha1(blob)
+    wb.features = feats
+
+
+def _parse_worksheet(wb: Workbook, s: Sheet) -> None:
+    pkg = wb.package
+    root = parse_xml(s.raw, s.part or s.name)
+    sst = wb.sst
+    shared: dict[str, tuple[str, int, int]] = {}
+    for el in root:
+        ln = local(el.tag)
+        if ln == "sheetData":
+            cur_row = 0
+            for row in el:
+                if local(row.tag) != "row":
+                    continue
+                r_attr = row.get("r")
+                cur_row = int(r_attr) if r_attr else cur_row + 1
+                attrs = {k: v for k, v in row.attrib.items() if k not in ("r", "spans")}
+                if attrs:
+                    s.rows[cur_row] = attrs
+                cur_col = 0
+                for c in row:
+                    if local(c.tag) != "c":
+                        continue
+                    ref_attr = c.get("r")
+                    if ref_attr:
+                        rr, cc = parse_ref(ref_attr)
+                    else:
+                        rr, cc = cur_row, cur_col + 1
+                    cur_col = cc
+                    cell = _parse_cell(c, rr, cc, sst, shared, wb)
+                    s.cells[(rr, cc)] = cell
+        elif ln == "cols":
+            for col in el:
+                if local(col.tag) != "col":
+                    continue
+                try:
+                    lo, hi = int(col.get("min", "0")), int(col.get("max", "0"))
+                except ValueError:
+                    continue
+                attrs = {k: v for k, v in col.attrib.items() if k not in ("min", "max")}
+                if hi - lo > 16384:
+                    continue
+                for i in range(lo, hi + 1):
+                    s.cols[i] = dict(attrs)
+        elif ln == "mergeCells":
+            for m in el:
+                if m.get("ref"):
+                    s.merged.add(m.get("ref"))
+        elif ln == "sheetProtection":
+            s.protection = dict(el.attrib)
+        elif ln == "conditionalFormatting":
+            sq = el.get("sqref", "")
+            rules = []
+            descs = []
+            for rule in el:
+                if local(rule.tag) != "cfRule":
+                    continue
+                attrs = {k: v for k, v in rule.attrib.items() if k not in ("priority", "dxfId")}
+                dxf = wb.styles.dxf_flat(int(rule.get("dxfId"))) if rule.get("dxfId", "").isdigit() else {}
+                kids = [canon(ch) for ch in rule]
+                rules.append((sorted(attrs.items()), sorted(dxf.items()), kids))
+                formulas = [ch.text or "" for ch in rule if local(ch.tag) == "formula"]
+                d = rule.get("type", "?")
+                if rule.get("operator"):
+                    d += f" {rule.get('operator')}"
+                if formulas:
+                    d += " " + ", ".join(formulas)
+                if dxf:
+                    d += " [" + ", ".join(f"{k[4:]}={v}" for k, v in list(dxf.items())[:3]) + "]"
+                descs.append(d)
+            sig = json.dumps([el.get("pivot"), rules], sort_keys=True, default=str)
+            if sq in s.cond_formats:   # several blocks with same range: combine
+                prev = s.cond_formats[sq]
+                for rule in el:
+                    prev.elem.append(rule)
+                prev.sig += sig
+                prev.desc += "; " + "; ".join(descs)
+            else:
+                s.cond_formats[sq] = RuleSet(sq, sig, "; ".join(descs), el, wb)
+        elif ln == "dataValidations":
+            s.dv_attrs = {k: v for k, v in el.attrib.items() if k != "count"}
+            for dv in el:
+                if local(dv.tag) != "dataValidation":
+                    continue
+                sq = dv.get("sqref", "")
+                attrs = {k: v for k, v in dv.attrib.items() if k != "sqref"}
+                forms = {local(ch.tag): ch.text or "" for ch in dv}
+                sig = json.dumps([sorted(attrs.items()), sorted(forms.items())])
+                desc = f"{attrs.get('type', 'any')} {attrs.get('operator', '')} " + \
+                    " ".join(f"{k}={v}" for k, v in sorted(forms.items()))
+                s.validations[sq] = RuleSet(sq, sig, desc.strip(), dv, wb)
+    skel = splice_children(s.raw, {k: [] for k in SHEET_MODELLED + SHEET_VOLATILE}, WORKSHEET_ORDER)
+    s.skeleton = sha1(skel + (s.rels or b""))
+
+    # tables
+    if s.part:
+        for r in pkg.rels(s.part):
+            if r.short_type == "table":
+                tpart = pkg.resolve(s.part, r.target)
+                tdata = pkg.get(tpart)
+                if not tdata:
+                    continue
+                troot = parse_xml(tdata, tpart)
+                cols = []
+                style = None
+                for ch in troot:
+                    if local(ch.tag) == "tableColumns":
+                        cols = [c.get("name", "") for c in ch]
+                    elif local(ch.tag) == "tableStyleInfo":
+                        style = ch.get("name")
+                s.tables.append(TableInfo(troot.get("displayName") or troot.get("name", ""),
+                                          troot.get("ref", ""), cols, style, tpart))
+
+
+def _parse_cell(c: ET.Element, row: int, col: int, sst, shared, wb: Workbook) -> Cell:
+    t = c.get("t", "n")
+    try:
+        style = int(c.get("s", "0"))
+    except ValueError:
+        style = 0
+    cell = Cell(row, col, style=style, src=wb)
+    for k in ("cm", "vm", "ph"):
+        if k in c.attrib:
+            cell.extra[k] = c.get(k)
+    v_el = f_el = is_el = None
+    for ch in c:
+        ln = local(ch.tag)
+        if ln == "v":
+            v_el = ch
+        elif ln == "f":
+            f_el = ch
+        elif ln == "is":
+            is_el = ch
+    if f_el is not None:
+        ftype = f_el.get("t", "normal")
+        text = f_el.text
+        if ftype == "shared":
+            si = f_el.get("si", "")
+            if text:
+                shared[si] = (text, row, col)
+                cell.formula = text
+            elif si in shared:
+                base, br, bc = shared[si]
+                cell.formula = fx.shift_relative(base, row - br, col - bc)
+            cell.fkind = "normal"
+        else:
+            cell.formula = text or ""
+            cell.fkind = ftype
+            if ftype in ("array", "dataTable"):
+                cell.fattrs = {k: v for k, v in f_el.attrib.items()}
+    vtext = v_el.text if v_el is not None else None
+    if t == "s":
+        try:
+            txt, rich = sst[int(vtext)]
+        except (TypeError, ValueError, IndexError):
+            txt, rich = "", None
+        cell.value, cell.vtype, cell.rich = txt, "string", rich
+    elif t == "inlineStr":
+        if is_el is not None:
+            cell.value, cell.vtype = _text_of(is_el), "string"
+            cell.rich = is_el if _is_rich(is_el) else None
+    elif t == "str":
+        cell.value, cell.vtype = vtext or "", "string"
+    elif t == "b":
+        cell.value, cell.vtype = vtext in ("1", "true"), "bool"
+    elif t == "e":
+        cell.value, cell.vtype = vtext or "#VALUE!", "error"
+    elif t == "d":
+        cell.value, cell.vtype = vtext, "date"
+    else:
+        if vtext is not None and vtext != "":
+            cell.value, cell.vtype, cell.vraw = _num(vtext), "number", vtext
+    return cell
+
+
+def norm_row_attrs(attrs: dict | None, wb: Workbook) -> dict:
+    """Index-independent comparable form of row/col attributes."""
+    if not attrs:
+        return {}
+    out = {}
+    for k, v in attrs.items():
+        if k.startswith("{"):
+            continue
+        if k in ("s", "style"):
+            try:
+                out[k] = wb.styles.key(int(v))
+            except ValueError:
+                out[k] = v
+        elif k in ("ht", "width"):
+            try:
+                out[k] = round(float(v), 2)
+            except ValueError:
+                out[k] = v
+        else:
+            out[k] = v
+    return out

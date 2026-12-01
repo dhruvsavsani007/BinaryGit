@@ -1,0 +1,253 @@
+// Shapes returned by the BinaryGit FastAPI backend.
+
+export type Category =
+  | "added"
+  | "deleted"
+  | "modified"
+  | "formula"
+  | "format"
+  | "structure"
+  | "metadata";
+
+export const CATEGORIES: Category[] = [
+  "added",
+  "deleted",
+  "modified",
+  "formula",
+  "format",
+  "structure",
+  "metadata",
+];
+
+export type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
+
+export interface Change {
+  id: number;
+  kind: string;
+  category: Category;
+  scope: string; // workbook | sheet | row | column | cell | part | file
+  sheet: string | null;
+  ref: string | null;
+  old: Json;
+  new: Json;
+  detail: { [k: string]: Json };
+  description: string;
+}
+
+export interface CellStyle {
+  b?: boolean;
+  i?: boolean;
+  u?: boolean;
+  color?: string;
+  bg?: string;
+  nf?: string;
+  align?: string;
+}
+
+export interface ViewCell {
+  v: Json;
+  t: string;
+  f?: string;
+  s?: CellStyle;
+}
+
+export type AxisPair = [number | null, number | null];
+
+export interface ViewSheet {
+  name: string;
+  old_name: string | null;
+  new_name: string | null;
+  status: string; // added | deleted | renamed | modified | unchanged
+  kind?: string;
+  rows: AxisPair[];
+  cols: AxisPair[];
+  old_cells: Record<string, ViewCell>;
+  new_cells: Record<string, ViewCell>;
+  merged?: { old: string[]; new: string[] };
+  hidden?: { old_rows: number[]; new_rows: number[]; old_cols: number[]; new_cols: number[] };
+  change_count: number;
+  truncated?: boolean;
+}
+
+export interface DiffView {
+  kind?: string; // grid | generic
+  sheets?: ViewSheet[];
+  plugin?: string;
+  [k: string]: unknown;
+}
+
+export interface FileDiff {
+  path: string;
+  format: string;
+  old_label: string;
+  new_label: string;
+  identical: boolean;
+  summary: { total: number; by_category: Record<string, number>; by_kind: Record<string, number> };
+  changes: Change[];
+  warnings: string[];
+  view: DiffView;
+}
+
+export interface FormatInfo {
+  plugin: string;
+  label: string;
+  supported: boolean;
+  merge: boolean;
+}
+
+export interface FileStatus extends FormatInfo {
+  path: string;
+  orig_path: string | null;
+  index: string;
+  worktree: string;
+  staged: boolean;
+  unstaged: boolean;
+  conflicted: boolean;
+  change: string;
+}
+
+export interface ChangedFile extends FormatInfo {
+  status: string;
+  path: string;
+  old_path: string | null;
+}
+
+export interface BinaryCommit {
+  sha: string;
+  short: string;
+  author: string;
+  date: string;
+  subject: string;
+  path: string;
+}
+
+export interface Commit {
+  sha: string;
+  short: string;
+  author: string;
+  email: string;
+  date: string;
+  subject: string;
+  parents: string[];
+  path: string | null;
+}
+
+export interface RepoSummary {
+  root: string;
+  branch: string | null;
+  head: string | null;
+  detached: boolean;
+  merge: boolean;
+  changes: FileStatus[];
+  binary_changes: number;
+  conflicts: string[];
+  recent_binary_commits: BinaryCommit[];
+}
+
+export interface PluginInfo {
+  name: string;
+  label: string;
+  extensions: string[];
+  diff: boolean;
+  merge: boolean;
+  textconv: boolean;
+  visual: boolean;
+}
+
+export interface Health {
+  version: string;
+  plugins: PluginInfo[];
+  default_repo: string | null;
+  git: { git: string; textconv: string | null; merge_driver: string | null; configured: boolean };
+}
+
+export interface Settings {
+  git_path: string;
+  recent_repos: string[];
+  ignore_formatting: boolean;
+  ignore_calculated: boolean;
+  show_volatile: boolean;
+  conflict_output: "ours" | "partial";
+  auto_stage_after_resolve: boolean;
+  create_backups: boolean;
+  ignore_patterns: string[];
+}
+
+export interface Conflict {
+  id: string;
+  category: string;
+  description: string;
+  sheet: string | null;
+  ref: string | null;
+  base: Json;
+  ours: Json;
+  theirs: Json;
+  options: string[];
+  resolution: string | null;
+  manual_value: string | null;
+}
+
+export interface MergeNote {
+  side: string;
+  description: string;
+  sheet: string | null;
+  ref: string | null;
+}
+
+export interface Applied {
+  time: number;
+  backup: string | null;
+  staged: boolean;
+  validation: Validation;
+  bytes: number;
+}
+
+export interface MergeSession {
+  id: string;
+  repo: string | null;
+  path: string;
+  format: string;
+  complete: boolean;
+  whole_file_choice: string | null;
+  conflict_count: number;
+  unresolved_count: number;
+  categories: Record<string, number>;
+  conflicts: Conflict[];
+  notes: MergeNote[];
+  warnings: string[];
+  created: number;
+  applied: Applied | null;
+  has_base: boolean;
+  changed?: number;
+}
+
+export interface Validation {
+  ok: boolean;
+  errors: string[];
+  warnings: string[];
+  checks: string[];
+  size?: number;
+}
+
+export interface ConflictFile extends FormatInfo {
+  path: string;
+  stages: number[];
+  session_id?: string;
+  conflict_count?: number;
+  unresolved_count?: number;
+  categories?: Record<string, number>;
+  auto_merged?: number;
+  error?: string;
+}
+
+export interface SheetCells {
+  name: string;
+  side: string;
+  exists: boolean;
+  cells: Record<string, ViewCell>;
+}
+
+/** What the Diff Viewer should show. */
+export type DiffRequest =
+  | { kind: "repo"; path: string; old: string; new: string; old_path?: string | null }
+  | { kind: "upload"; name: string; data: FileDiff };
