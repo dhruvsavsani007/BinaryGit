@@ -5,6 +5,7 @@ import type {
   ConflictFile,
   FileDiff,
   Health,
+  MergePreview,
   MergeResultSheet,
   MergeSession,
   MergeState,
@@ -114,6 +115,10 @@ export const api = {
   compare: (repo: string, a: string, b: string) => get<ChangedFile[]>(`/api/repo/compare${qs({ repo, a, b })}`),
   stage: (repo: string, paths: string[]) => post<{ ok: boolean }>("/api/repo/stage", { repo, paths }),
   unstage: (repo: string, paths: string[]) => post<{ ok: boolean }>("/api/repo/unstage", { repo, paths }),
+  checkout: (repo: string, branch: string) => post<{ ok: boolean }>("/api/repo/checkout", { repo, branch, confirm: true }),
+  mergePreview: (repo: string, branch: string) => get<MergePreview>(`/api/repo/merge-preview${qs({ repo, branch })}`),
+  mergeBranch: (repo: string, branch: string) =>
+    post<{ ok: boolean; conflicts: string[]; output: string; summary: RepoSummary }>("/api/repo/merge", { repo, branch, confirm: true }),
   restore: (repo: string, paths: string[], confirm: boolean, source?: string) =>
     post<{ ok: boolean }>("/api/repo/restore", { repo, paths, confirm, source }),
   diff: (p: DiffParams) => get<FileDiff>(`/api/diff${qs({ ...p })}`),

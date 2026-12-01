@@ -108,6 +108,30 @@ try:
 finally:
     srv.terminate()
 
+# branches: merge preview, then merge -> conflicts page
+brepo = DEMO / "sheet-conflicts"
+srv = start(brepo)
+try:
+    with sync_playwright() as pw:
+        b = pw.chromium.launch(channel="chrome", headless=True)
+        page = b.new_page(viewport={"width": 1500, "height": 1000})
+        page.goto(f"http://127.0.0.1:{PORT}/#/branches")
+        page.get_by_role("button", name="Merge…").first.click()
+        page.get_by_text("Merge preview: feature").wait_for(timeout=30000)
+        check("merge preview predicts conflicts", page.get_by_text("3 conflict(s) expected").count() == 1)
+        check("preview lists the workbook", page.get_by_text("budget.xlsx").count() >= 1)
+        head_before = git(brepo, "rev-parse", "HEAD").stdout
+        check("preview changed nothing", git(brepo, "status", "--porcelain").stdout.strip() == "")
+        page.screenshot(path=str(OUT / "5_branches_preview.png"), full_page=True)
+        page.get_by_role("button", name="Merge feature into main…").click()
+        page.locator(".modal").get_by_role("button", name="Merge").click()
+        page.get_by_role("button", name="Resolve").first.wait_for(timeout=30000)
+        check("merge stopped and opened conflicts page", "#/merge" in page.url)
+        check("repository is merging", git(brepo, "rev-parse", "-q", "--verify", "MERGE_HEAD").returncode == 0)
+        b.close()
+finally:
+    srv.terminate()
+
 # diff viewer: merged cells and range-level changes
 diffrepo = DEMO / "clean-merge"
 import openpyxl  # noqa: E402

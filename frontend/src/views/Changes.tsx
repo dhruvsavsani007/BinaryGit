@@ -163,10 +163,11 @@ export function Changes() {
 }
 
 function ComparePanel() {
-  const { repo, navigate, error, refreshToken } = useApp();
+  const { repo, navigate, error, refreshToken, params } = useApp();
   const [branches, setBranches] = useState<string[]>([]);
-  const [a, setA] = useState("HEAD");
-  const [b, setB] = useState("WORKTREE");
+  // ?a=&b= (e.g. from the Branches view) pre-fills the comparison
+  const [a, setA] = useState(params.get("a") ?? "HEAD");
+  const [b, setB] = useState(params.get("b") ?? "WORKTREE");
   const [files, setFiles] = useState<ChangedFile[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [cmp, setCmp] = useState<{ a: string; b: string } | null>(null);

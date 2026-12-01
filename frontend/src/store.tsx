@@ -2,8 +2,8 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { api, errMsg } from "./api";
 import type { FileDiff, Health, RepoSummary } from "./types";
 
-export type Route = "dashboard" | "changes" | "diff" | "merge" | "history" | "settings";
-export const ROUTES: Route[] = ["dashboard", "changes", "diff", "merge", "history", "settings"];
+export type Route = "dashboard" | "changes" | "diff" | "merge" | "branches" | "history" | "settings";
+export const ROUTES: Route[] = ["dashboard", "changes", "diff", "merge", "branches", "history", "settings"];
 
 export interface Toast {
   id: number;

@@ -142,6 +142,25 @@ export interface MergeState {
   [k: string]: unknown;
 }
 
+export interface MergePreviewFile {
+  path: string;
+  format: string;
+  supported: boolean;
+  changed_in: "ours" | "theirs" | "both";
+  result: string;
+  conflicts?: number;
+  auto_merged?: number;
+  categories?: Record<string, number>;
+}
+
+export interface MergePreview {
+  branch: string;
+  status: "clean" | "conflicts" | "up-to-date";
+  fast_forward: boolean;
+  conflicts?: number;
+  files: MergePreviewFile[];
+}
+
 export interface Branch {
   name: string;
   sha: string;

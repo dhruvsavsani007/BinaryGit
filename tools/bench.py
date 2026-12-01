@@ -52,7 +52,7 @@ def real(path: Path):
     data = path.read_bytes()
     wb = load_workbook(data)
     cells = cc.numeric_cells(wb, data)
-    (s1, p1, r1), (s2, p2, r2) = cells[0], cells[-1]
+    (_s1, p1, r1), (_s2, p2, r2) = cells[0], cells[-1]
     return path.name, data, cc.patch(data, p1, r1, cc.OURS_VALUE), cc.patch(data, p2, r2, cc.THEIRS_VALUE)
 
 

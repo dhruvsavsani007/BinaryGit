@@ -246,6 +246,27 @@ def abort_op(body: Confirm):
     return {"ok": True, "summary": workspace.repo_summary(r)}
 
 
+class MergeBranch(BaseModel):
+    repo: str | None = None
+    branch: str
+    confirm: bool = False
+
+
+@app.get("/api/repo/merge-preview")
+def merge_preview_ep(branch: str, repo: str | None = None):
+    """What merging ``branch`` into the current branch would do (nothing is changed)."""
+    from binarygit.services.mergepreview import merge_preview
+    return merge_preview(repo_of(repo), branch)
+
+
+@app.post("/api/repo/merge")
+def merge_branch(body: MergeBranch):
+    r = repo_of(body.repo)
+    res = r.merge_branch(body.branch, confirm=body.confirm)
+    res["summary"] = workspace.repo_summary(r)
+    return res
+
+
 @app.post("/api/repo/checkout")
 def checkout(body: Checkout):
     repo_of(body.repo).checkout(body.branch, confirm=body.confirm)

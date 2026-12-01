@@ -76,7 +76,7 @@ cd demo-repos/cell-conflicts && git merge feature && binarygit serve --repo .
 | Command | Purpose |
 |---|---|
 | `binarygit serve [--repo PATH] [--port 8765]` | Start the GUI/API (localhost only) |
-| `binarygit install [--global] [--no-attributes] [--pattern GLOB]` | Configure Git drivers |
+| `binarygit install [--global] [--no-attributes] [--pattern GLOB] [--hook]` | Configure Git drivers (and optionally a pre-commit hook) |
 | `binarygit uninstall [--global]` / `binarygit check` | Remove / inspect the configuration |
 | `binarygit status [--json]` | Binary-aware working tree status |
 | `binarygit diff OLD NEW [--format text\|json\|html\|md\|csv] [-o FILE]` | Diff two files on disk |
@@ -85,7 +85,9 @@ cd demo-repos/cell-conflicts && git merge feature && binarygit serve --repo .
 | `binarygit merge BASE OURS THEIRS -o OUT [--rules F] [--take ours\|theirs]` | Three-way merge files on disk |
 | `binarygit conflicts [-v]` | Analyse conflicted files in the repository |
 | `binarygit resolve PATH [-i] [--rules F] [--take S] [--confirm] [--stage]` | Resolve a conflicted file |
-| `binarygit textconv FILE` / `binarygit merge-driver %O %A %B %P` | Used by Git |
+| `binarygit lint [FILES] [--staged] [--strict]` | Check workbooks: #REF!, error values, external links, overwritten formulas |
+| `binarygit pr-report --base REV [--head REV]` | Markdown summary of workbook changes for pull-request comments |
+| `binarygit textconv FILE` / `binarygit merge-driver %O %A %B %P` | Used by Git (Git LFS pointers are handled) |
 
 ## Safety guarantees
 

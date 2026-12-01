@@ -362,6 +362,29 @@ class GitRepo:
             raise GitError("Invalid branch name")
         self.run("switch", branch)
 
+    def has_local_changes(self) -> bool:
+        """Staged or unstaged changes to tracked files (untracked files ignored)."""
+        return any(fs.index not in ("?", "!") for fs in self.status())
+
+    def merge_branch(self, branch: str, confirm: bool = False) -> dict:
+        """``git merge --no-edit <branch>`` into the current branch.  Refuses to
+        start with uncommitted changes.  Returns {"ok", "conflicts", "output"}."""
+        if not confirm:
+            raise ConfirmationRequiredError("Merging creates a commit on the current branch; confirmation required")
+        if branch.startswith("-"):
+            raise GitError("Invalid branch name")
+        if self.merge_in_progress():
+            raise GitError("Another merge/rebase/cherry-pick is already in progress")
+        if self.has_local_changes():
+            raise GitError("Commit or stash your local changes before merging")
+        res = subprocess.run([self.git, "-c", "core.editor=true", "merge", "--no-edit", branch], cwd=self.root,
+                             capture_output=True)
+        out = (res.stdout + res.stderr).decode(errors="replace").strip()
+        conflicts = [c["path"] for c in self.conflicts()]
+        if res.returncode != 0 and not conflicts:
+            raise GitError(f"git merge failed: {out.splitlines()[-1] if out else res.returncode}", out, res.returncode)
+        return {"ok": res.returncode == 0, "conflicts": conflicts, "output": out}
+
     def mark_resolved(self, path: str, confirm: bool = False) -> None:
         if not confirm:
             raise ConfirmationRequiredError("Marking a conflict resolved requires explicit confirmation")

@@ -6,6 +6,7 @@ import { Changes } from "./views/Changes";
 import { DiffViewer } from "./views/DiffViewer";
 import { MergeView } from "./views/Merge";
 import { History } from "./views/History";
+import { Branches } from "./views/Branches";
 import { SettingsView } from "./views/Settings";
 
 const NAV: { route: Route; label: string; icon: string }[] = [
@@ -13,6 +14,7 @@ const NAV: { route: Route; label: string; icon: string }[] = [
   { route: "changes", label: "Changes", icon: "±" },
   { route: "diff", label: "Diff Viewer", icon: "⇆" },
   { route: "merge", label: "Merge Conflicts", icon: "⑂" },
+  { route: "branches", label: "Branches", icon: "⎇" },
   { route: "history", label: "History", icon: "⟲" },
   { route: "settings", label: "Settings", icon: "⚙" },
 ];
@@ -73,6 +75,7 @@ export function App() {
         {route === "changes" && <Changes />}
         {route === "diff" && <DiffViewer />}
         {route === "merge" && <MergeView />}
+        {route === "branches" && <Branches />}
         {route === "history" && <History />}
         {route === "settings" && <SettingsView />}
       </main>

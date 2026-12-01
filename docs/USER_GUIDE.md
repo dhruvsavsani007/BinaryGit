@@ -34,6 +34,7 @@ directly). It only listens on 127.0.0.1.
 | **Changes** | Modified/added/deleted/renamed files with type, staged state and conflict status. Stage, unstage, restore (asks for confirmation) or open the diff. *Compare revisions* lists the files changed between any two branches, commits, `INDEX` or `WORKTREE`. |
 | **Diff Viewer** | Sheet tabs; side-by-side spreadsheet grids aligned row by row, so inserted/deleted rows line up. Colours: green = added, red = deleted, yellow = modified value, blue = formula change, purple = formatting. Filter by category, search a cell reference or value, jump to next/previous change, inspect old/new value, formula and formatting deltas, toggle formula display, export HTML/CSV/JSON/Markdown reports. Merged cells are drawn as merged; range-level changes (conditional formats, validations, tables, hyperlinks, autofilter) are outlined with dashed boxes. |
 | **Merge Conflicts** | Every conflicted file with conflict counts per category and how much was merged automatically. Opening a file shows each conflict as a Base / Ours / Theirs table with a three-way mini grid around the cell. Choose *ours*, *theirs*, *base* or *manual* (a value, or a formula starting with `=`), or resolve a whole category at once. *Validate* runs the full output validation; *Write resolved file* asks for confirmation, makes a backup and can also mark the file resolved (`git add`). The header says what *ours*/*theirs* mean for the running operation (merge, rebase, cherry-pick, revert; note that a rebase swaps them). **Preview merged result** shows the workbook as it will be written, coloured by origin, updating with every decision. Decisions are saved as you go (`.git/binarygit/sessions/`) and restored if you come back later or the server restarts; **Undo** reverts the last action, **Clear** un-resolves one conflict. After writing and staging, **Continue merge/rebase/cherry-pick** (or **Abort**) finishes the operation after a confirmation. |
+| **Branches** | Local (and optionally remote) branches. *Compare* lists the files that differ; *Merge…* first shows a **merge preview** — every binary file changed on both branches is merged in memory, so you see “clean” or “N conflicts” per workbook before anything changes — then merges after a confirmation; *Switch* changes branch after a confirmation. |
 | **History** | Commit history of a file (following renames). Compare any two versions, or a version with the working tree. |
 | **Settings** | Git executable, diff defaults (ignore formatting, hide recalculated values, show volatile metadata), merge preferences (working-file content on conflict, backups), ignore patterns, supported formats and driver status. |
 
@@ -114,7 +115,34 @@ binarygit merge base.xlsx mine.xlsx theirs.xlsx -o merged.xlsx --rules rules.jso
 | Same binary part (e.g. macros) changed on both sides | **Conflict** |
 | Theirs added external links / pivot caches / workbook relationships | **Conflict** (`unsupported`) |
 
-## 6. Settings file
+## 6. Team workflow
+
+**Pre-commit check.** `binarygit install --hook` adds a pre-commit hook that runs
+`binarygit lint --staged` on the workbooks being committed:
+
+| Rule | Severity | Finds |
+|---|---|---|
+| `broken-reference` | error | `#REF!` in formulas or named ranges (e.g. after deleting rows or sheets) |
+| `error-value` | error (`#N/A`: warning) | cells showing `#DIV/0!`, `#NAME?`, `#VALUE!`, `#REF!`, `#NUM!`, `#NULL!` |
+| `external-link` | warning | links to other workbooks ("not found" if the file is missing from the repository) |
+| `hardcoded-value` | warning | a number typed where its neighbours in the row/column share one formula |
+| `formula-replaced` | warning | a formula at HEAD that is now a plain value |
+
+Errors block the commit (bypass once with `git commit --no-verify`); `--strict`
+makes warnings fail too; `--disable RULE` turns a rule off. The hook is never
+installed over an existing hook unless you pass `--force`.
+
+**Pull requests.** `binarygit pr-report --base origin/main --head HEAD` prints a
+Markdown summary (change counts per workbook, a collapsible table of cell
+changes, lint findings). `examples/github-workflow-workbook-diff.yml` posts it on
+every pull request and updates the same comment on later pushes.
+
+**Git LFS.** Workbooks tracked with Git LFS work transparently: keep the
+`filter=lfs` line that `git lfs track` writes and run `binarygit install`; the
+merge driver reads the real workbooks from LFS and stores the merged result back
+in LFS, and `git diff` shows cell-level text.
+
+## 7. Settings file
 
 `~/.binarygit/settings.json` (relocate with the `BINARYGIT_HOME` environment
 variable):
@@ -131,7 +159,7 @@ variable):
 | `libreoffice_path` | `""` | Path to `soffice` if it is not found automatically |
 | `ignore_patterns` | `["~$*"]` | Files hidden from change lists (Excel lock files) |
 
-## 7. Troubleshooting
+## 8. Troubleshooting
 
 | Symptom | Fix |
 |---|---|
