@@ -115,3 +115,42 @@ def test_splice_preserves_unknown_content():
     out = splice_children(doc, {"b": ["<b>2</b>"], "c": ["<c/>"], "d": []}, ["a", "b", "c", "d"])
     assert out == (b'<?xml version="1.0"?>\n<w xmlns="u" xmlns:mc="m" mc:Ignorable="x"><a/><b>2</b><c/>'
                    b'<mc:AlternateContent><z/></mc:AlternateContent></w>')
+
+
+def test_excel_text_escapes_decoded_and_reencoded():
+    """Excel stores e.g. carriage returns in text as _x000D_; they must be read
+    as real characters and written back escaped."""
+    from binarygit.formats.excel.plugin import ExcelPlugin
+    cr, lf = chr(13), chr(10)
+
+    def esc(data):
+        def fn(parts):
+            # openpyxl writes this text as an inline string in the sheet
+            x = parts["xl/worksheets/sheet1.xml"].decode()
+            assert ">Header<" in x
+            x = x.replace(">Header<", ">line1_x000D_" + lf + "line2 _x005F_x0041_ literal<", 1)
+            parts["xl/worksheets/sheet1.xml"] = x.encode()
+        return factory.rewrite(data, fn)
+
+    def mk(mod=None):
+        def m(wb):
+            wb["Sheet1"]["D1"] = "Header"
+            if mod:
+                mod(wb)
+        return esc(factory.simple(m))
+
+    wb = load_workbook(mk())
+    assert wb.sheet("Sheet1").cells[(1, 4)].value == "line1" + cr + lf + "line2 _x0041_ literal"
+    # text BinaryGit writes itself (a manual conflict resolution) must survive exactly,
+    # including a carriage return and a literal escape-like sequence
+    new_text = "a" + cr + lf + "b _x0042_ c" + chr(7)
+    s = ExcelPlugin().merge(mk(), mk(lambda wb: wb["Sheet1"].__setitem__("A1", 100)),
+                            mk(lambda wb: wb["Sheet1"].__setitem__("A1", 200)), "x.xlsx")
+    s.resolve(s.conflicts[0].id, "manual", new_text)
+    out = s.build_output()
+    assert s.validate(out).ok
+    got = load_workbook(out).sheet("Sheet1")
+    assert got.cells[(1, 1)].value == new_text
+    assert got.cells[(1, 4)].value == "line1" + cr + lf + "line2 _x0041_ literal"     # untouched cell intact
+    sst = factory.read_part(out, "xl/sharedStrings.xml")
+    assert b"_x000D_" in sst and b"_x005F_x0042_" in sst and b"_x0007_" in sst

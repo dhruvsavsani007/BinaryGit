@@ -248,6 +248,31 @@ def replace_root_attrs(data: bytes, attrs: dict[str, str | None]) -> bytes:
 # serialisation
 # ---------------------------------------------------------------------------
 
+_OOXML_ESC = re.compile(r"_x([0-9A-Fa-f]{4})_")
+_NEEDS_ESC = re.compile(r"[\x00-\x08\x0b\x0c\x0d\x0e-\x1f\ufffe\uffff]|_x[0-9A-Fa-f]{4}_")
+
+
+def decode_ooxml_text(s: str) -> str:
+    """Decode Excel's ``_xHHHH_`` escapes (e.g. ``_x000D_`` = carriage return,
+    ``_x005F_`` = a literal underscore that protects a following escape)."""
+    if "_x" not in s:
+        return s
+    return _OOXML_ESC.sub(lambda m: chr(int(m.group(1), 16)), s)
+
+
+def encode_ooxml_text(s: str) -> str:
+    """Inverse of :func:`decode_ooxml_text` for text written to a workbook."""
+    if not _NEEDS_ESC.search(s):
+        return s
+
+    def rep(m):
+        t = m.group(0)
+        if t.startswith("_x"):
+            return "_x005F_" + t[1:]      # "_x000D_" literal -> "_x005F_x000D_"
+        return f"_x{ord(t):04X}_"
+    return _NEEDS_ESC.sub(rep, s)
+
+
 def escape_text(s: str) -> str:
     return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 

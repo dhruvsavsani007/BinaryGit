@@ -11,7 +11,7 @@ import xml.etree.ElementTree as ET
 
 from binarygit.core.errors import CorruptFileError, UnsupportedFormatError
 from binarygit.core.opc import Package
-from binarygit.core.xmlutil import canon, local, parse_xml, splice_children
+from binarygit.core.xmlutil import canon, decode_ooxml_text, local, parse_xml, splice_children
 from binarygit.formats.excel import formula as fx
 from binarygit.formats.excel.model import (Cell, DefinedName, RuleSet, Sheet, TableInfo, Workbook,
                                            sha1)
@@ -72,7 +72,7 @@ def _text_of(el: ET.Element) -> str:
             for t in ch:
                 if local(t.tag) == "t":
                     out.append(t.text or "")
-    return "".join(out)
+    return decode_ooxml_text("".join(out))
 
 
 def _is_rich(el: ET.Element) -> bool:
@@ -379,7 +379,7 @@ def _parse_cell(c: ET.Element, row: int, col: int, sst, shared, wb: Workbook) ->
             cell.value, cell.vtype = _text_of(is_el), "string"
             cell.rich = is_el if _is_rich(is_el) else None
     elif t == "str":
-        cell.value, cell.vtype = vtext or "", "string"
+        cell.value, cell.vtype = decode_ooxml_text(vtext or ""), "string"
     elif t == "b":
         cell.value, cell.vtype = vtext in ("1", "true"), "bool"
     elif t == "e":

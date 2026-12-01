@@ -18,7 +18,7 @@ import xml.etree.ElementTree as ET
 from binarygit.core.errors import MergeError
 from binarygit.core.opc import (CT_PART, Package, Rel, build_content_types, build_rels, parse_content_types,
                                 parse_rels, part_ext)
-from binarygit.core.xmlutil import (_tag_end, canon, escape_attr, escape_text, local, parse_xml, replace_root_attrs,
+from binarygit.core.xmlutil import (_tag_end, canon, encode_ooxml_text, escape_attr, escape_text, local, parse_xml, replace_root_attrs,
                                     root_nsmap, serialize, splice_children, top_level_spans)
 from binarygit.formats.excel.merge import ExcelMergeSession, OutSheet
 from binarygit.formats.excel.model import Cell, Workbook
@@ -55,7 +55,7 @@ class SSTWriter:
             xml = f"<{pre}si>{inner}</{pre}si>"
         else:
             sp = ' xml:space="preserve"' if text != text.strip() or "\n" in text else ""
-            xml = f"<{pre}si><{pre}t{sp}>{escape_text(text)}</{pre}t></{pre}si>"
+            xml = f"<{pre}si><{pre}t{sp}>{escape_text(encode_ooxml_text(text))}</{pre}t></{pre}si>"
         self.items.append((text, rich))
         self.new.append(xml)
         self.index[k] = len(self.items) - 1
@@ -413,7 +413,7 @@ class _Writer:
             inner = f"<{pre}f{fattrs}>{escape_text(ftxt)}</{pre}f>" if ftxt else f"<{pre}f{fattrs}/>"
             if c.vtype == "string" and c.value is not None:
                 t = "str"
-                inner += f"<{pre}v>{escape_text(str(c.value))}</{pre}v>"
+                inner += f"<{pre}v>{escape_text(encode_ooxml_text(str(c.value)))}</{pre}v>"
             elif c.vtype == "number" and c.value is not None:
                 inner += f"<{pre}v>{_num_text(c)}</{pre}v>"
             elif c.vtype == "bool":
