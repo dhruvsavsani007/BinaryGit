@@ -8,6 +8,7 @@ export function Dashboard() {
   const { repo, summary, openRepo, navigate, error, refreshToken, loadingSummary } = useApp();
   const [path, setPath] = useState(repo ?? "");
   const [recent, setRecent] = useState<{ path: string; exists: boolean }[]>([]);
+  const [browsing, setBrowsing] = useState(false);
 
   useEffect(() => {
     api.recentRepos().then(setRecent, (e) => error(e, "Recent repositories"));
@@ -43,6 +44,27 @@ export function Dashboard() {
             }}
           >
             <input className="grow mono" placeholder="C:\path\to\repo" value={path} onChange={(e) => setPath(e.target.value)} aria-label="Repository path" />
+            <button
+              type="button"
+              disabled={browsing || loadingSummary}
+              title="Choose the repository folder in a file explorer window"
+              onClick={async () => {
+                setBrowsing(true);
+                try {
+                  const res = await api.pickFolder(path.trim() || repo);
+                  if (res.path) {
+                    setPath(res.path);
+                    void openRepo(res.path);
+                  }
+                } catch (e) {
+                  error(e, "Browse for folder");
+                } finally {
+                  setBrowsing(false);
+                }
+              }}
+            >
+              {browsing ? "Waiting for selection…" : "Browse…"}
+            </button>
             <button className="btn-primary" type="submit" disabled={!path.trim() || loadingSummary}>
               Open
             </button>

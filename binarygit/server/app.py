@@ -175,6 +175,17 @@ def open_repo(body: OpenRepo):
     return workspace.repo_summary(repo)
 
 
+class PickFolder(BaseModel):
+    initial: str | None = None
+
+
+@app.post("/api/dialog/pick-folder")
+def pick_folder(body: PickFolder):
+    """Open the native folder picker on this machine (the server is local)."""
+    from binarygit.services.dialogs import pick_folder as _pick
+    return {"path": _pick(initial=body.initial or DEFAULT_REPO["path"])}
+
+
 @app.get("/api/repo/summary")
 def summary(repo: str | None = None):
     return workspace.repo_summary(repo_of(repo))

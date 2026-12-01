@@ -106,6 +106,7 @@ export const api = {
   saveSettings: (s: Partial<Settings>) => put<Settings>("/api/settings", s),
   recentRepos: () => get<{ path: string; exists: boolean }[]>("/api/repos/recent"),
   openRepo: (path: string) => post<RepoSummary>("/api/repo/open", { path }),
+  pickFolder: (initial?: string | null) => post<{ path: string | null }>("/api/dialog/pick-folder", { initial: initial ?? null }),
   summary: (repo: string) => get<RepoSummary>(`/api/repo/summary${qs({ repo })}`),
   branches: (repo: string) => get<{ current: string | null; branches: Branch[] }>(`/api/repo/branches${qs({ repo })}`),
   log: (repo: string, path: string | null, limit = 200) => get<Commit[]>(`/api/repo/log${qs({ repo, path, limit })}`),

@@ -194,3 +194,22 @@ def test_api_conflicts_keeps_decisions_and_error_shape(client, repo):
     assert again["session_id"] == f["session_id"] and again["unresolved_count"] == 0
     err = client.get(f"/api/merge/sessions/{f['session_id']}/sheet", params={"name": "Sheet1", "side": "bogus"})
     assert err.status_code == 400 and "message" in err.json()
+
+
+def test_api_pick_folder(client, monkeypatch, tmp_path):
+    import subprocess
+    from binarygit.services import dialogs
+
+    class R:
+        def __init__(self, out):
+            self.stdout, self.stderr = out, ""
+    monkeypatch.setattr(dialogs.subprocess, "run",
+                        lambda *a, **k: R(json.dumps({"path": tmp_path.as_posix()})))
+    assert client.post("/api/dialog/pick-folder", json={}).status_code == 403      # header guard
+    r = client.post("/api/dialog/pick-folder", json={}, headers=H).json()
+    assert r["path"] == str(tmp_path)
+    monkeypatch.setattr(dialogs.subprocess, "run", lambda *a, **k: R(json.dumps({"path": None})))
+    assert client.post("/api/dialog/pick-folder", json={}, headers=H).json()["path"] is None   # cancelled
+    monkeypatch.setattr(dialogs.subprocess, "run", lambda *a, **k: R(json.dumps({"error": "no display"})))
+    err = client.post("/api/dialog/pick-folder", json={}, headers=H)
+    assert err.status_code == 400 and "type the path" in err.json()["message"]
