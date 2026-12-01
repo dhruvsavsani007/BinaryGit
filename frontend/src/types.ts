@@ -119,6 +119,9 @@ export interface BinaryCommit {
   date: string;
   subject: string;
   path: string;
+  /** previous path when the commit renamed the file */
+  old_path?: string | null;
+  status?: string;
 }
 
 export interface Commit {
@@ -237,6 +240,23 @@ export interface MergeSession {
   applied: Applied | null;
   has_base: boolean;
   changed?: number;
+  /** decisions can be undone (most recent action first) */
+  can_undo?: boolean;
+  /** decisions restored from disk when the session was (re)opened */
+  restored_decisions?: number;
+  /** what "ours" / "theirs" / "base" mean for the running operation */
+  labels?: { operation?: string; ours?: string; theirs?: string; base?: string; note?: string };
+}
+
+export interface MergeResultSheet {
+  sheets: { name: string; removed: boolean }[];
+  name: string | null;
+  removed?: boolean;
+  /** cells of the merged sheet; `o` = origin: o ours, t theirs, m manual, b base */
+  cells: Record<string, ViewCell & { o?: string }>;
+  merged: string[];
+  conflicts: { id: string; ref: string; category: string; resolved: boolean; resolution: string | null }[];
+  whole_file: string | null;
 }
 
 export interface Validation {

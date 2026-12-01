@@ -226,6 +226,26 @@ def restore(body: Paths):
     return {"ok": True}
 
 
+class Confirm(BaseModel):
+    repo: str | None = None
+    confirm: bool = False
+
+
+@app.post("/api/repo/continue")
+def continue_op(body: Confirm):
+    """Finish the merge / rebase step / cherry-pick / revert (creates a commit)."""
+    r = repo_of(body.repo)
+    out = r.continue_operation(confirm=body.confirm)
+    return {"ok": True, "output": out, "summary": workspace.repo_summary(r)}
+
+
+@app.post("/api/repo/abort")
+def abort_op(body: Confirm):
+    r = repo_of(body.repo)
+    r.abort_operation(confirm=body.confirm)
+    return {"ok": True, "summary": workspace.repo_summary(r)}
+
+
 @app.post("/api/repo/checkout")
 def checkout(body: Checkout):
     repo_of(body.repo).checkout(body.branch, confirm=body.confirm)
@@ -334,7 +354,25 @@ def resolve_all(sid: str, body: ResolveAll):
 
 @app.post("/api/merge/sessions/{sid}/whole-file")
 def whole_file(sid: str, body: WholeFile):
-    manager.get(sid).session.use_whole_file(body.side)
+    manager.use_whole_file(sid, body.side)
+    return manager.get(sid).to_dict()
+
+
+class Unresolve(BaseModel):
+    conflict_id: str
+
+
+@app.post("/api/merge/sessions/{sid}/undo")
+def undo(sid: str):
+    n = manager.undo(sid)
+    d = manager.get(sid).to_dict()
+    d["changed"] = n
+    return d
+
+
+@app.post("/api/merge/sessions/{sid}/unresolve")
+def unresolve(sid: str, body: Unresolve):
+    manager.unresolve(sid, body.conflict_id)
     return manager.get(sid).to_dict()
 
 
@@ -394,6 +432,47 @@ def session_sheet(sid: str, name: str, side: str = "ours", around: str | None = 
         cells = {k: v for k, v in cells.items() if abs(k[0] - r0) <= radius and abs(k[1] - c0) <= radius}
     return {"name": sheet.name, "side": side, "exists": True,
             "cells": {a1(r, c): cell.to_view() for (r, c), cell in list(cells.items())[:20000]}}
+
+
+@app.get("/api/merge/sessions/{sid}/result")
+def session_result(sid: str, name: str | None = None):
+    """The merged sheet as it will be written (current choices; unresolved
+    conflicts show ours provisionally), with the origin of every cell."""
+    from binarygit.formats.excel.merge import ExcelMergeSession
+    from binarygit.formats.excel.refs import ref as a1
+    s = manager.get(sid).session
+    if not isinstance(s, ExcelMergeSession):
+        raise HTTPException(400, "Result preview is only available for Excel sessions")
+    if s.whole_file_choice:
+        wb = s.o if s.whole_file_choice == "ours" else s.t
+        names = [sh.name for sh in wb.sheets]
+        sheet = wb.sheet(name) if name in names else (wb.sheets[0] if wb.sheets else None)
+        origin = "o" if s.whole_file_choice == "ours" else "t"
+        cells = {}
+        if sheet is not None:
+            for (r, c), cell in list(sheet.cells.items())[:60000]:
+                v = cell.to_view()
+                v["o"] = origin
+                cells[a1(r, c)] = v
+        return {"sheets": [{"name": n, "removed": False} for n in names], "name": sheet.name if sheet else None,
+                "cells": cells, "merged": sorted(sheet.merged) if sheet else [], "conflicts": [],
+                "whole_file": s.whole_file_choice}
+    live = [s.sheets[k] for k in s.order if k in s.sheets]
+    out = next((x for x in live if x.name == name), None) or next((x for x in live if not x.removed), None)
+    cells = {}
+    if out is not None:
+        for (r, c), cell in list(out.cells.items())[:60000]:
+            v = cell.to_view()
+            origin = getattr(cell, "origin", "o")
+            if cell.formula is not None:
+                v["f"] = "=" + (s.to_output(cell.formula, origin, out.key) or "")
+            v["o"] = origin
+            cells[a1(r, c)] = v
+    conflicts = [{"id": c.id, "ref": c.ref, "category": c.category, "resolved": c.resolved, "resolution": c.resolution}
+                 for c in s.conflicts if out is not None and c.sheet == out.name and c.ref]
+    return {"sheets": [{"name": x.name, "removed": x.removed} for x in live], "name": out.name if out else None,
+            "removed": out.removed if out else False, "cells": cells, "merged": sorted(out.merged) if out else [],
+            "conflicts": conflicts, "whole_file": None}
 
 
 @app.delete("/api/merge/sessions/{sid}")

@@ -152,12 +152,27 @@ export function Dashboard() {
                     {summary.recent_binary_commits.map((c) => (
                       <tr key={c.sha + c.path}>
                         <td className="mono">{c.short}</td>
-                        <td className="mono">{c.path}</td>
+                        <td className="mono">
+                          {c.old_path ? (
+                            <span title={`renamed from ${c.old_path}`}>
+                              <span className="muted">{c.old_path} → </span>
+                              {c.path}
+                            </span>
+                          ) : (
+                            c.path
+                          )}
+                        </td>
                         <td>{c.subject}</td>
                         <td>{c.author}</td>
                         <td className="nowrap">{fmtDate(c.date)}</td>
                         <td className="nowrap">
-                          <button className="btn-sm" onClick={() => navigate("diff", { path: c.path, old: `${c.sha}~1`, new: c.sha })} title="Diff against parent commit">
+                          <button
+                            className="btn-sm"
+                            onClick={() =>
+                              navigate("diff", { path: c.path, old: `${c.sha}~1`, new: c.sha, ...(c.old_path ? { old_path: c.old_path } : {}) })
+                            }
+                            title="Diff against parent commit"
+                          >
                             Diff
                           </button>{" "}
                           <button className="btn-sm" onClick={() => navigate("history", { path: c.path })}>

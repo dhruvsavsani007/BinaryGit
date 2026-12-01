@@ -230,3 +230,18 @@ def test_merge_driver_partial_output_mode(tmp_path):
     assert ws["A1"].value == 100                       # conflict defaults to ours
     assert ws["B5"].value == 555                       # independent change applied
     assert "1 conflict" in err.getvalue()
+
+
+def test_recent_binary_commits_report_renames(repo):
+    repo.write("book.xlsx", factory.build())
+    repo.commit("c1")
+    repo.git("mv", "book.xlsx", "budget.xlsx")
+    repo.commit("rename")
+    g = GitRepo.discover(repo.path)
+    recent = workspace.recent_binary_commits(g)
+    assert recent[0]["subject"] == "rename"
+    assert (recent[0]["path"], recent[0]["old_path"], recent[0]["status"]) == ("budget.xlsx", "book.xlsx", "R")
+    assert (recent[1]["path"], recent[1]["old_path"]) == ("book.xlsx", None)
+    # the diff the Dashboard opens for the rename commit is a rename, not an "added" file
+    fd = workspace.diff_file(g, "budget.xlsx", f"{recent[0]['sha']}~1", recent[0]["sha"], old_path="book.xlsx")
+    assert fd.identical

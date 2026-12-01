@@ -3,7 +3,7 @@ import { api, downloadBlob, errMsg, loadDiff, type DiffParams, type JobProgress 
 import { useApp } from "../store";
 import { CATEGORIES, type Category, type Change, type FileDiff, type ViewCell, type ViewSheet } from "../types";
 import { a1, CATEGORY_PRIORITY, cellText, cls, colNumber, isCellRef, parseRef, revLabel, scalarText, shortJson } from "../util";
-import { Grid, type GridHandle } from "../components/Grid";
+import { Grid, type GridHandle, type GridRange } from "../components/Grid";
 import { VirtualList } from "../components/VirtualList";
 import { CatBadge, Empty, ProgressBar, ValueView, Warnings } from "../components/common";
 
@@ -77,6 +77,8 @@ function locate(ch: Change, sheets: ViewSheet[], indexes: SheetIndex[], sheetByN
   }
   return { sheet: si, r: -1, c: -1 };
 }
+
+const RANGE_KINDS = new Set(["conditional_format", "data_validation", "table", "hyperlink", "autofilter", "merged_cells"]);
 
 type SortKey = "id" | "sheet" | "ref" | "category";
 
@@ -275,6 +277,26 @@ function DiffBody({ data, req, uploadName }: { data: FileDiff; req: DiffParams |
     }
     return { hlOld, hlNew, cellChanges };
   }, [data, locs, sheetIdx, cats]);
+
+  // range-level changes outlined on the grids (conditional formats, validations, tables ...)
+  const { rangesOld, rangesNew } = useMemo(() => {
+    const rangesOld: GridRange[] = [];
+    const rangesNew: GridRange[] = [];
+    if (!sheet) return { rangesOld, rangesNew };
+    for (const ch of data.changes) {
+      if (ch.scope !== "sheet" || !ch.ref || ch.sheet !== sheet.name || !RANGE_KINDS.has(ch.kind)) continue;
+      if (!cats.has(ch.category)) continue;
+      const action = String(ch.detail.action ?? "modified");
+      const r: GridRange = { ref: ch.ref, cat: ch.category, label: ch.description };
+      if (action === "removed" || action === "unmerged") rangesOld.push(r);
+      else if (action === "added" || action === "merged") rangesNew.push(r);
+      else {
+        rangesOld.push(r);
+        rangesNew.push(r);
+      }
+    }
+    return { rangesOld, rangesNew };
+  }, [data, sheet, cats]);
 
   const catCounts = useMemo(() => {
     const m: Record<string, number> = {};
@@ -600,6 +622,8 @@ function DiffBody({ data, req, uploadName }: { data: FileDiff; req: DiffParams |
                   showFormulas={showFormulas}
                   hiddenRows={hidden.oldRows}
                   hiddenCols={hidden.oldCols}
+                  merged={sheet.merged?.old}
+                  ranges={rangesOld}
                   missing={sheet.status === "added" ? "Sheet does not exist in this version" : null}
                   onSelect={onSelectCell}
                   onScrollSync={syncFromOld}
@@ -618,12 +642,15 @@ function DiffBody({ data, req, uploadName }: { data: FileDiff; req: DiffParams |
                   showFormulas={showFormulas}
                   hiddenRows={hidden.newRows}
                   hiddenCols={hidden.newCols}
+                  merged={sheet.merged?.new}
+                  ranges={rangesNew}
                   missing={sheet.status === "deleted" ? "Sheet does not exist in this version" : null}
                   onSelect={onSelectCell}
                   onScrollSync={syncFromNew}
                 />
               </div>
               <div className="legend">
+                <span className="lg lg-range">range change (dashed)</span>
                 <span className="lg lg-added">added</span>
                 <span className="lg lg-deleted">deleted</span>
                 <span className="lg lg-modified">modified</span>

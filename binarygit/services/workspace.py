@@ -52,7 +52,7 @@ def recent_binary_commits(repo: GitRepo, limit: int = 10) -> list[dict]:
     exts = sorted({e for p in plugins() for e in p.extensions})
     if not exts:
         return []
-    out = repo.text("log", "-n", "200", "--format=\x1e%H\x1f%h\x1f%an\x1f%aI\x1f%s", "--name-only", "HEAD",
+    out = repo.text("log", "-n", "200", "--format=\x1e%H\x1f%h\x1f%an\x1f%aI\x1f%s", "--name-status", "-M", "HEAD",
                     "--", *[f"*{e}" for e in exts], check=False)
     res = []
     for chunk in out.split("\x1e"):
@@ -62,8 +62,15 @@ def recent_binary_commits(repo: GitRepo, limit: int = 10) -> list[dict]:
         f = head.split("\x1f")
         if len(f) < 5:
             continue
-        for path in [x for x in files.splitlines() if x.strip()]:
-            res.append({"sha": f[0], "short": f[1], "author": f[2], "date": f[3], "subject": f[4], "path": path})
+        for line in [x for x in files.splitlines() if x.strip()]:
+            cols = line.split("\t")
+            if len(cols) < 2:
+                continue
+            status = cols[0][:1]
+            # renames/copies list the old and the new path; the diff needs both
+            old_path, path = (cols[1], cols[2]) if status in "RC" and len(cols) >= 3 else (None, cols[1])
+            res.append({"sha": f[0], "short": f[1], "author": f[2], "date": f[3], "subject": f[4], "path": path,
+                        "old_path": old_path, "status": status})
             if len(res) >= limit:
                 return res
     return res

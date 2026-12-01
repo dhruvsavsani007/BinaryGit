@@ -1570,6 +1570,68 @@ legend {
   background-color: var(--c-format) !important;
   box-shadow: inset 0 0 0 1px var(--c-format-strong);
 }
+/* merged cells: one cell spanning the range */
+.g-cell.merged {
+  z-index: 1;
+  background-color: var(--panel);
+  white-space: normal;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+/* range-level changes (conditional formats, validations, tables, hyperlinks, autofilter) */
+.g-range {
+  position: absolute;
+  pointer-events: none;
+  z-index: 2;
+  border: 2px dashed var(--c-modified-strong);
+  border-radius: 2px;
+}
+.g-range.rg-added {
+  border-color: var(--c-added-strong);
+}
+.g-range.rg-deleted {
+  border-color: var(--c-deleted-strong);
+}
+.g-range.rg-format {
+  border-color: var(--c-format-strong);
+}
+.g-range.rg-metadata,
+.g-range.rg-structure {
+  border-color: var(--muted, #888);
+}
+/* merge result preview: where each cell came from */
+.g-cell.org-theirs {
+  background-color: color-mix(in srgb, var(--c-formula) 70%, var(--panel));
+}
+.g-cell.org-manual {
+  background-color: color-mix(in srgb, var(--c-format) 75%, var(--panel));
+}
+.g-cell.org-conflict {
+  background-color: var(--c-deleted) !important;
+  box-shadow: inset 0 0 0 2px var(--c-deleted-strong);
+}
+.g-cell.org-resolved {
+  box-shadow: inset 0 0 0 2px var(--c-added-strong);
+}
+.lg-theirs {
+  background-color: color-mix(in srgb, var(--c-formula) 70%, var(--panel));
+}
+.lg-manual {
+  background-color: color-mix(in srgb, var(--c-format) 75%, var(--panel));
+}
+.lg-conflict {
+  background-color: var(--c-deleted);
+  box-shadow: inset 0 0 0 2px var(--c-deleted-strong);
+}
+.lg-resolved {
+  box-shadow: inset 0 0 0 2px var(--c-added-strong);
+}
+.lg-range {
+  border: 2px dashed var(--c-modified-strong);
+  background: transparent;
+}
 @media (prefers-color-scheme: dark) {
   /* custom workbook fills look harsh on dark backgrounds; keep text readable */
   .g-cell[class*="hl-"] {
@@ -1870,4 +1932,41 @@ legend {
 
 [hidden] {
   display: none !important;
+}
+
+/* --- merge page: operation labels, finish actions, result preview --- */
+.side-labels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+  align-items: baseline;
+}
+.side-labels .op-name {
+  text-transform: capitalize;
+}
+.side-labels .warn-text {
+  flex-basis: 100%;
+}
+.op-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin: 10px 0;
+}
+.result-preview .toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.result-grid {
+  height: 420px;
+  display: flex;
+}
+.result-grid > .grid {
+  flex: 1;
+  min-width: 0;
 }

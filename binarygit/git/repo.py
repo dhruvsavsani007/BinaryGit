@@ -159,6 +159,10 @@ class GitRepo:
 
     def merge_in_progress(self) -> dict | None:
         gd = self.git_dir
+        if (gd / "rebase-merge").exists() or (gd / "rebase-apply").exists():
+            rh = gd / "REBASE_HEAD"
+            commit = rh.read_text().strip() if rh.exists() else None
+            return {"kind": "rebase", "heads": [commit] if commit else [], "commit": commit, "message": ""}
         mh = gd / "MERGE_HEAD"
         if mh.exists():
             heads = mh.read_text().split()
@@ -167,9 +171,38 @@ class GitRepo:
         for name, kind in (("CHERRY_PICK_HEAD", "cherry-pick"), ("REVERT_HEAD", "revert")):
             if (gd / name).exists():
                 return {"kind": kind, "heads": [(gd / name).read_text().strip()], "message": ""}
-        if (gd / "rebase-merge").exists() or (gd / "rebase-apply").exists():
-            return {"kind": "rebase", "heads": [], "message": ""}
         return None
+
+    # ---- finishing an interrupted operation (explicit confirmation) -------------
+    _OPS = {"merge": "merge", "rebase": "rebase", "cherry-pick": "cherry-pick", "revert": "revert"}
+
+    def continue_operation(self, confirm: bool = False) -> str:
+        """Finish the merge / rebase step / cherry-pick / revert after all
+        conflicts are resolved and staged.  Creates a commit."""
+        op = self.merge_in_progress()
+        if op is None:
+            raise GitError("No merge, rebase, cherry-pick or revert is in progress")
+        if not confirm:
+            raise ConfirmationRequiredError(f"Continuing the {op['kind']} creates a commit; confirmation required")
+        if self.conflicts():
+            raise GitError("Resolve and stage every conflicted file first")
+        # core.editor=true: keep Git's prepared message instead of opening an editor
+        if op["kind"] == "merge":
+            out = self.text("-c", "core.editor=true", "commit", "--no-edit")
+        else:
+            out = self.text("-c", "core.editor=true", self._OPS[op["kind"]], "--continue")
+        return out.strip()
+
+    def abort_operation(self, confirm: bool = False) -> None:
+        """Abort the merge / rebase / cherry-pick / revert, restoring the state
+        before it started (discards conflict resolutions)."""
+        op = self.merge_in_progress()
+        if op is None:
+            raise GitError("No merge, rebase, cherry-pick or revert is in progress")
+        if not confirm:
+            raise ConfirmationRequiredError(f"Aborting the {op['kind']} discards your conflict resolutions; "
+                                            f"confirmation required")
+        self.run(self._OPS[op["kind"]], "--abort")
 
     def status(self) -> list[FileStatus]:
         raw = self.run("status", "--porcelain=v1", "-z", "--untracked-files=all", "-M")

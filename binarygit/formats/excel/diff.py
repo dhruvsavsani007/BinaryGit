@@ -9,7 +9,7 @@ from binarygit.formats.excel import formula as fx
 from binarygit.formats.excel.align import AxisMap, align_sheets
 from binarygit.formats.excel.model import Cell, Sheet, Workbook
 from binarygit.formats.excel.parser import _VOLATILE_CORE, norm_row_attrs
-from binarygit.formats.excel.refs import col_letter, ref as a1
+from binarygit.formats.excel.refs import col_letter, parse_range, ref as a1
 from binarygit.formats.excel.styles import style_delta
 
 VIEW_CELL_LIMIT = 60_000
@@ -376,8 +376,9 @@ def _diff_sheet(fd: FileDiff, o: Sheet | None, n: Sheet | None, opts: dict) -> d
     if status == "modified" and not sheet_changes:
         view["status"] = "unchanged"
     # aligned grid for side-by-side rendering
-    view["rows"] = _aligned_axis(rmap, max((r for r, _ in old_cells), default=0), max((r for r, _ in new_cells), default=0))
-    view["cols"] = _aligned_axis(cmap, max((c for _, c in old_cells), default=0), max((c for _, c in new_cells), default=0))
+    (orows, ocols), (nrows, ncols) = _extent(o), _extent(n)
+    view["rows"] = _aligned_axis(rmap, orows, nrows)
+    view["cols"] = _aligned_axis(cmap, ocols, ncols)
     truncated = len(old_cells) + len(new_cells) > VIEW_CELL_LIMIT
     view["truncated"] = truncated
     lim = VIEW_CELL_LIMIT // 2
@@ -391,6 +392,23 @@ def _diff_sheet(fd: FileDiff, o: Sheet | None, n: Sheet | None, opts: dict) -> d
         "new_cols": sorted(c for c, a in (n.cols if n else {}).items() if a.get("hidden") in ("1", "true")),
     }
     return view
+
+
+def _extent(s: Sheet | None) -> tuple[int, int]:
+    """Rows/columns the viewer must show: cells plus merged ranges (whose
+    covered cells usually hold no value)."""
+    if s is None:
+        return 0, 0
+    mr = max((r for r, _ in s.cells), default=0)
+    mc = max((c for _, c in s.cells), default=0)
+    for rng in s.merged:
+        try:
+            _, _, r2, c2 = parse_range(rng)
+        except ValueError:
+            continue
+        if r2 < 100_000 and c2 < 1_000:
+            mr, mc = max(mr, r2), max(mc, c2)
+    return mr, mc
 
 
 def _axis_attr_diff(fd, sheet, axis, old: dict, new: dict, amap: AxisMap, owb, nwb, label):
@@ -420,8 +438,10 @@ def _aligned_axis(m: AxisMap, n_old: int, n_new: int, limit: int = 5000) -> list
     """List of [old_index|None, new_index|None] in display order."""
     out = []
     if m.is_identity:
+        # positional: a row beyond one version's last used row is just empty there,
+        # not inserted (only a real alignment produces inserted/deleted rows)
         for i in range(1, min(max(n_old, n_new), limit) + 1):
-            out.append([i if i <= n_old else None, i if i <= n_new else None])
+            out.append([i, i])
         return out
     inserted = set(m.inserted)
     i, j = 1, 1

@@ -5,6 +5,7 @@ import type {
   ConflictFile,
   FileDiff,
   Health,
+  MergeResultSheet,
   MergeSession,
   MergeState,
   RepoSummary,
@@ -129,6 +130,13 @@ export const api = {
   resolveAll: (sid: string, choice: string) => post<MergeSession>(`/api/merge/sessions/${encodeURIComponent(sid)}/resolve-all`, { choice }),
   wholeFile: (sid: string, side: string | null) => post<MergeSession>(`/api/merge/sessions/${encodeURIComponent(sid)}/whole-file`, { side }),
   preview: (sid: string) => post<Validation>(`/api/merge/sessions/${encodeURIComponent(sid)}/preview`),
+  undo: (sid: string) => post<MergeSession>(`/api/merge/sessions/${encodeURIComponent(sid)}/undo`),
+  unresolve: (sid: string, conflict_id: string) =>
+    post<MergeSession>(`/api/merge/sessions/${encodeURIComponent(sid)}/unresolve`, { conflict_id }),
+  result: (sid: string, name?: string | null) =>
+    get<MergeResultSheet>(`/api/merge/sessions/${encodeURIComponent(sid)}/result${qs({ name })}`),
+  continueOp: (repo: string) => post<{ ok: boolean; output: string; summary: RepoSummary }>("/api/repo/continue", { repo, confirm: true }),
+  abortOp: (repo: string) => post<{ ok: boolean; summary: RepoSummary }>("/api/repo/abort", { repo, confirm: true }),
   apply: (sid: string, mark_resolved: boolean) =>
     post<{ applied: Applied; session: MergeSession }>(`/api/merge/sessions/${encodeURIComponent(sid)}/apply`, { confirm: true, mark_resolved }),
   sessionSheet: (sid: string, name: string, side: string, around?: string | null, radius = 4) =>

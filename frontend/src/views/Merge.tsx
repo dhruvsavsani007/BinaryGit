@@ -3,11 +3,11 @@ import { api, errMsg } from "../api";
 import { useApp } from "../store";
 import type { Conflict, ConflictFile, Json, MergeSession, MergeState, SheetCells, Validation } from "../types";
 import { Card, CatBadge, Empty, NeedRepo, ValueView, Warnings } from "../components/common";
+import { ResultPreview } from "../components/ResultPreview";
 import { a1, cellText, cls, colLetter, isCellRef, parseRef } from "../util";
 
-// Module-level cache: GET /api/conflicts re-creates every merge session on the
-// server (discarding decisions), so the list is only re-fetched on demand and
-// an open session is restored by id when the user navigates back.
+// Module-level cache of the conflict list; an open session is restored by id when
+// the user navigates back. (The server keeps and persists decisions.)
 const cache: { repo: string | null; list: { merge: MergeState | null; files: ConflictFile[] } | null; sessionId: string | null } = {
   repo: null,
   list: null,
@@ -246,6 +246,8 @@ function SessionView({
   const [createBackups, setCreateBackups] = useState(true);
   const [showNotes, setShowNotes] = useState(false);
   const [onlyUnresolved, setOnlyUnresolved] = useState(false);
+  const [showResult, setShowResult] = useState(false);
+  const { repo, refresh } = useApp();
 
   useEffect(() => {
     api.settings().then(
@@ -336,6 +338,60 @@ function SessionView({
     }
   };
 
+  const op = session.labels?.operation;
+  const opName = op && op !== "conflict" ? op : null;
+
+  const finishOperation = async () => {
+    if (!repo || !opName) return;
+    const r = await confirm({
+      title: `Continue the ${opName}?`,
+      body: (
+        <>
+          <p>
+            Git will create the {opName === "merge" ? "merge commit" : "commit"} with its prepared message
+            {opName === "rebase" ? " and continue replaying the remaining commits" : ""}.
+          </p>
+          <p className="muted">Every conflicted file must already be resolved and staged.</p>
+        </>
+      ),
+      confirmLabel: `Continue ${opName}`,
+    });
+    if (!r.ok) return;
+    setBusy(true);
+    try {
+      await api.continueOp(repo);
+      toast("success", `${opName} continued`);
+      refresh();
+      onApplied();
+    } catch (e) {
+      error(e, `Continue ${opName}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const abortOperation = async () => {
+    if (!repo || !opName) return;
+    const r = await confirm({
+      title: `Abort the ${opName}?`,
+      body: <p>This restores the state before the {opName} started and discards every conflict resolution.</p>,
+      confirmLabel: `Abort ${opName}`,
+      danger: true,
+    });
+    if (!r.ok) return;
+    setBusy(true);
+    try {
+      await api.abortOp(repo);
+      toast("success", `${opName} aborted`);
+      refresh();
+      onClose();
+    } catch (e) {
+      error(e, `Abort ${opName}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const resolvedPct = session.conflict_count ? Math.round(((session.conflict_count - session.unresolved_count) / session.conflict_count) * 100) : 100;
 
   return (
@@ -362,6 +418,29 @@ function SessionView({
           ))}
         </div>
       </div>
+
+      {session.labels && (session.labels.ours || session.labels.theirs) && (
+        <div className="callout callout-info small side-labels">
+          {opName && <strong className="op-name">{opName} in progress · </strong>}
+          <span>
+            <b>ours</b> = {session.labels.ours}
+          </span>
+          <span>
+            <b>theirs</b> = {session.labels.theirs}
+          </span>
+          {session.labels.base && (
+            <span>
+              <b>base</b> = {session.labels.base}
+            </span>
+          )}
+          {session.labels.note && <div className="warn-text">⚠ {session.labels.note}</div>}
+        </div>
+      )}
+      {!!session.restored_decisions && (
+        <div className="callout callout-ok small">
+          Restored {session.restored_decisions} saved decision{session.restored_decisions === 1 ? "" : "s"} from your previous work on this conflict.
+        </div>
+      )}
 
       <div className="summary-bar">
         <div className="sb-item">
@@ -426,6 +505,9 @@ function SessionView({
             Theirs
           </button>
         </div>
+        <button className="btn-sm" disabled={busy || !session.can_undo} onClick={() => void run(() => api.undo(sid), () => "Last decision undone")} title="Undo the last decision (a whole category or 'resolve all' counts as one)">
+          ↶ Undo
+        </button>
         <label className="check small">
           <input type="checkbox" checked={onlyUnresolved} onChange={(e) => setOnlyUnresolved(e.target.checked)} /> only unresolved
         </label>
@@ -434,8 +516,20 @@ function SessionView({
       {session.conflict_count === 0 && <div className="callout callout-ok">No conflicts — every change merged automatically. Validate and write the result below.</div>}
 
       {groups.map(([cat, items]) => (
-        <ConflictGroup key={cat} sid={sid} cat={cat} items={items} busy={busy} run={run} total={session.categories[cat] ?? items.length} />
+        <ConflictGroup key={cat} sid={sid} cat={cat} items={items} busy={busy} run={run} total={session.categories[cat] ?? items.length} labels={session.labels} />
       ))}
+
+      {session.format === "excel" && (
+        <Card
+          title={
+            <span className="clickable" onClick={() => setShowResult((v) => !v)}>
+              {showResult ? "▾" : "▸"} Preview merged result <span className="muted">(updates with every decision)</span>
+            </span>
+          }
+        >
+          {showResult && <ResultPreview session={session} />}
+        </Card>
+      )}
 
       <Card
         title={
@@ -504,6 +598,17 @@ function SessionView({
               )}
             </div>
           )}
+          {opName && session.repo && (
+            <div className="op-actions">
+              <button className="btn-primary" disabled={busy || !session.applied?.staged} onClick={() => void finishOperation()} title={session.applied?.staged ? "" : "Write the file and mark it resolved first"}>
+                Continue {opName}…
+              </button>
+              <button className="btn-danger" disabled={busy} onClick={() => void abortOperation()}>
+                Abort {opName}…
+              </button>
+              <span className="muted small">Other conflicted files must be resolved too before continuing.</span>
+            </div>
+          )}
           {session.applied && (
             <div className="callout callout-ok">
               <strong>Resolved file written</strong> ({Math.round(session.applied.bytes / 1024)} KB).
@@ -528,6 +633,7 @@ function ConflictGroup({
   total,
   busy,
   run,
+  labels,
 }: {
   sid: string;
   cat: string;
@@ -535,6 +641,7 @@ function ConflictGroup({
   total: number;
   busy: boolean;
   run: (fn: () => Promise<MergeSession>, msg?: (s: MergeSession) => string) => Promise<void>;
+  labels?: MergeSession["labels"];
 }) {
   const [limit, setLimit] = useState(GROUP_PAGE);
   const [open, setOpen] = useState(true);
@@ -558,7 +665,7 @@ function ConflictGroup({
       {open && (
         <div className="card-body">
           {items.slice(0, limit).map((c) => (
-            <ConflictCard key={c.id} sid={sid} c={c} busy={busy} run={run} />
+            <ConflictCard key={c.id} sid={sid} c={c} busy={busy} run={run} labels={labels} />
           ))}
           {items.length > limit && (
             <button className="btn-sm" onClick={() => setLimit((l) => l + GROUP_PAGE)}>
@@ -580,11 +687,13 @@ function ConflictCard({
   c,
   busy,
   run,
+  labels,
 }: {
   sid: string;
   c: Conflict;
   busy: boolean;
   run: (fn: () => Promise<MergeSession>, msg?: (s: MergeSession) => string) => Promise<void>;
+  labels?: MergeSession["labels"];
 }) {
   const [manual, setManual] = useState<string | null>(null);
   const [showGrid, setShowGrid] = useState(false);
@@ -632,8 +741,8 @@ function ConflictCard({
             <tr>
               <th>Property</th>
               <th>Base</th>
-              <th>Ours</th>
-              <th>Theirs</th>
+              <th title={labels?.ours}>Ours</th>
+              <th title={labels?.theirs}>Theirs</th>
             </tr>
           </thead>
           <tbody>
@@ -665,6 +774,11 @@ function ConflictCard({
               Use {o}
             </button>
           ),
+        )}
+        {c.resolution && (
+          <button className="btn-sm btn-ghost" disabled={busy} onClick={() => void run(() => api.unresolve(sid, c.id), () => "Decision cleared")} title="Clear this decision">
+            Clear
+          </button>
         )}
         {isCell && (
           <button className="btn-sm btn-ghost" onClick={() => setShowGrid((v) => !v)}>

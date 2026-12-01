@@ -212,3 +212,41 @@ def test_api_pick_folder(client, monkeypatch, tmp_path):
     monkeypatch.setattr(dialogs.subprocess, "run", lambda *a, **k: R(json.dumps({"error": "no display"})))
     err = client.post("/api/dialog/pick-folder", json={}, headers=H)
     assert err.status_code == 400 and "type the path" in err.json()["message"]
+
+
+def test_api_result_preview_undo_and_continue(client, repo):
+    repo.install_driver()
+    repo.commit("attrs", ".gitattributes")
+    repo.write("b.xlsx", factory.build())
+    repo.commit("base")
+    repo.git("checkout", "-q", "-b", "f")
+    repo.write("b.xlsx", factory.build(lambda wb: (wb["Sales"].__setitem__("B3", 2), wb["Sales"].__setitem__("C5", 9))))
+    repo.commit("t")
+    repo.git("checkout", "-q", "main")
+    repo.write("b.xlsx", factory.build(lambda wb: wb["Sales"].__setitem__("B3", 3)))
+    repo.commit("o")
+    repo.git("merge", "f", "--no-edit", check=False)
+    r = str(repo.path)
+    sid = client.get("/api/conflicts", params={"repo": r}).json()["files"][0]["session_id"]
+    res = client.get(f"/api/merge/sessions/{sid}/result", params={"name": "Sales"}).json()
+    assert res["cells"]["C5"]["v"] == 9 and res["cells"]["C5"]["o"] == "t"      # auto-merged from theirs
+    assert res["cells"]["B3"]["v"] == 3                                          # unresolved: ours provisionally
+    assert res["conflicts"][0]["ref"] == "B3" and not res["conflicts"][0]["resolved"]
+    assert res["cells"]["D2"]["f"] == "=B2+C2"
+    cid = client.get(f"/api/merge/sessions/{sid}").json()["conflicts"][0]["id"]
+    sess = client.post(f"/api/merge/sessions/{sid}/resolve", json={"conflict_id": cid, "choice": "manual", "manual": "77"},
+                       headers=H).json()
+    assert sess["can_undo"] and sess["labels"]["operation"] == "merge"
+    res = client.get(f"/api/merge/sessions/{sid}/result", params={"name": "Sales"}).json()
+    assert res["cells"]["B3"]["v"] == 77 and res["cells"]["B3"]["o"] == "m" and res["conflicts"][0]["resolved"]
+    sess = client.post(f"/api/merge/sessions/{sid}/undo", headers=H).json()
+    assert sess["unresolved_count"] == 1 and not sess["can_undo"]
+    cid = sess["conflicts"][0]["id"]
+    client.post(f"/api/merge/sessions/{sid}/resolve", json={"conflict_id": cid, "choice": "theirs"}, headers=H)
+    sess = client.post(f"/api/merge/sessions/{sid}/unresolve", json={"conflict_id": cid}, headers=H).json()
+    assert sess["unresolved_count"] == 1
+    client.post(f"/api/merge/sessions/{sid}/resolve-all", json={"choice": "theirs"}, headers=H)
+    client.post(f"/api/merge/sessions/{sid}/apply", json={"confirm": True, "mark_resolved": True}, headers=H)
+    assert client.post("/api/repo/continue", json={"repo": r}, headers=H).status_code == 409   # needs confirm
+    done = client.post("/api/repo/continue", json={"repo": r, "confirm": True}, headers=H).json()
+    assert done["ok"] and done["summary"]["merge"] is None
