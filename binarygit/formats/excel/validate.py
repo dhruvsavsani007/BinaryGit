@@ -8,7 +8,7 @@ import warnings
 
 from binarygit.core.errors import BinaryGitError
 from binarygit.core.model import ValidationReport
-from binarygit.core.opc import CT_PART, Package, parse_content_types, parse_rels
+from binarygit.core.opc import CT_PART, Package, parse_content_types, parse_rels, part_ext
 from binarygit.core.xmlutil import parse_xml
 
 
@@ -33,7 +33,7 @@ def validate_package(data: bytes, report: ValidationReport) -> Package | None:
     for name in pkg.parts:
         if name == CT_PART:
             continue
-        ext = posixpath.splitext(name)[1].lstrip(".").lower()
+        ext = part_ext(name)
         if "/" + name.lower() not in overrides and ext not in defaults:
             report.errors.append(f"Part {name} has no content type")
     for pn in overrides:

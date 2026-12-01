@@ -210,3 +210,22 @@ def test_path_traversal_refused(repo):
     for bad in ("../outside.xlsx", "/etc/passwd", ".git/config", "a/../../x"):
         with pytest.raises(GitError):
             g.read(WORKTREE, bad)
+
+
+def test_merge_driver_partial_output_mode(tmp_path):
+    from binarygit.git.driver import merge_driver
+    base = tmp_path / "O"
+    ours = tmp_path / "A"
+    theirs = tmp_path / "B"
+    base.write_bytes(factory.simple())
+    ours.write_bytes(factory.simple(lambda wb: wb["Sheet1"].__setitem__("A1", 100)))
+    theirs.write_bytes(factory.simple(lambda wb: (wb["Sheet1"].__setitem__("A1", 200),
+                                                  wb["Sheet1"].__setitem__("B5", 555))))
+    import io
+    err = io.StringIO()
+    rc = merge_driver(str(base), str(ours), str(theirs), "x.xlsx", conflict_output="partial", out=err)
+    assert rc == 1                                     # still a conflict for git
+    ws = factory.load(ours.read_bytes())["Sheet1"]
+    assert ws["A1"].value == 100                       # conflict defaults to ours
+    assert ws["B5"].value == 555                       # independent change applied
+    assert "1 conflict" in err.getvalue()

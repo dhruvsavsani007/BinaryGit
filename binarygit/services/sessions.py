@@ -51,11 +51,16 @@ class SessionManager:
         self._lock = threading.RLock()
 
     # ---- creation -----------------------------------------------------
-    def from_conflict(self, repo: GitRepo, path: str) -> SessionEntry:
+    def from_conflict(self, repo: GitRepo, path: str, reuse: bool = False) -> SessionEntry:
         info = next((c for c in repo.conflicts() if c["path"] == path), None)
         if info is None:
             raise BinaryGitError(f"{path} is not in a conflicted state")
         stages = info["stages"]
+        if reuse:
+            with self._lock:
+                for e in self._sessions.values():
+                    if e.repo is not None and e.repo.root == repo.root and e.path == path                             and e.stage_shas == stages and e.applied is None:
+                        return e
         if 2 not in stages or 3 not in stages:
             raise MergeError(f"{path}: one side deleted the file (stages present: {sorted(stages)}); "
                              f"use git to keep or remove it")

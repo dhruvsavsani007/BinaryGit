@@ -66,7 +66,8 @@ def atomic_write(path: Path, data: bytes) -> None:
 
 
 def merge_driver(base_path: str, ours_path: str, theirs_path: str, repo_path: str = "",
-                 conflict_output: str = "ours", quiet: bool = False, out=sys.stderr) -> int:
+                 conflict_output: str = "ours", quiet: bool = False, out=None) -> int:
+    out = out or sys.stderr
     def say(msg: str):
         if not quiet:
             print(f"binarygit: {msg}", file=out)
@@ -138,8 +139,9 @@ def _write_report(repo_path: str, report: dict) -> None:
         pass
 
 
-def textconv(path: str, out=sys.stdout) -> int:
+def textconv(path: str, out=None) -> int:
     """Print a text rendering; never fails hard (git diff would abort)."""
+    out = out or sys.stdout
     try:
         data = Path(path).read_bytes()
     except OSError as exc:

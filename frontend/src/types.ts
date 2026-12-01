@@ -132,12 +132,28 @@ export interface Commit {
   path: string | null;
 }
 
+export interface MergeState {
+  kind: string; // merge | rebase | cherry-pick ...
+  heads?: string[];
+  message?: string;
+  [k: string]: unknown;
+}
+
+export interface Branch {
+  name: string;
+  sha: string;
+  current: boolean;
+  upstream: string | null;
+  date: string;
+  remote: boolean;
+}
+
 export interface RepoSummary {
   root: string;
   branch: string | null;
   head: string | null;
   detached: boolean;
-  merge: boolean;
+  merge: MergeState | null;
   changes: FileStatus[];
   binary_changes: number;
   conflicts: string[];
@@ -151,7 +167,7 @@ export interface PluginInfo {
   diff: boolean;
   merge: boolean;
   textconv: boolean;
-  visual: boolean;
+  visual: string | boolean;
 }
 
 export interface Health {

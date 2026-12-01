@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from binarygit.core.model import FileDiff, MergeSession
-from binarygit.core.opc import sniff
 from binarygit.core.plugin import Capabilities, FormatPlugin
 from binarygit.formats.excel.diff import diff_workbooks
 from binarygit.formats.excel.merge import ExcelMergeSession
@@ -21,9 +20,9 @@ class ExcelPlugin(FormatPlugin):
     priority = 100
 
     def detect(self, data: bytes | None, path: str) -> bool:
-        if path.lower().endswith(EXCEL_EXTS):
-            return data is None or not data or sniff(data) in ("zip", "cfb")
-        return False
+        # route by extension: a corrupt .xlsx must produce an explicit
+        # "corrupt file" error rather than silently falling back to opaque mode
+        return path.lower().endswith(EXCEL_EXTS)
 
     def diff(self, old, new, path="", old_label="old", new_label="new", options=None) -> FileDiff:
         options = options or {}

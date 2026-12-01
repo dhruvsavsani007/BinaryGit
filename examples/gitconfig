@@ -1,0 +1,18 @@
+# Example Git configuration (repository .git/config or ~/.gitconfig).
+# `binarygit install` (local) or `binarygit install --global` writes this for you,
+# using the absolute path of the Python interpreter BinaryGit is installed in.
+
+[diff "binarygit"]
+    # git diff shows one line per cell / sheet property instead of "Binary files differ"
+    textconv = binarygit textconv
+    cachetextconv = true
+
+[merge "binarygit"]
+    name = Binary Git Merge
+    # %O = common ancestor, %A = ours (result is written here), %B = theirs, %P = path in repo
+    # exit 0 = merged cleanly; non-zero = conflict (file is left as "ours", report in .git/binarygit/conflicts/)
+    driver = binarygit merge-driver %O %A %B %P
+
+# If `binarygit` is not on PATH (e.g. inside a virtualenv), use the interpreter explicitly:
+#   textconv = "C:/path/to/.venv/Scripts/python.exe" -m binarygit textconv
+#   driver   = "C:/path/to/.venv/Scripts/python.exe" -m binarygit merge-driver %O %A %B %P

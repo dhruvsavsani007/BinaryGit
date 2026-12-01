@@ -78,6 +78,34 @@ def _cell_sig(cell) -> Hashable:
     return cell.content_key()
 
 
+def _pair_block(a: list, b: list) -> list[tuple[int, int]]:
+    """Pair modified rows inside a 'replace' block.  Equal sizes pair
+    positionally; otherwise a monotonic DP maximises (number of pairs, shared
+    cells) so an inserted row next to an edited row is recognised as such."""
+    n, k = len(a), len(b)
+    if n == k or n * k > 40_000:
+        return [(i, i) for i in range(min(n, k))]
+    sa = [set(x) if isinstance(x, tuple) else {x} for x in a]
+    sb = [set(x) if isinstance(x, tuple) else {x} for x in b]
+    big = 1_000_000
+    score = [[0] * (k + 1) for _ in range(n + 1)]
+    for i in range(1, n + 1):
+        for j in range(1, k + 1):
+            score[i][j] = max(score[i - 1][j], score[i][j - 1],
+                              score[i - 1][j - 1] + big + len(sa[i - 1] & sb[j - 1]))
+    pairs = []
+    i, j = n, k
+    while i > 0 and j > 0:
+        if score[i][j] == score[i - 1][j - 1] + big + len(sa[i - 1] & sb[j - 1]):
+            pairs.append((i - 1, j - 1))
+            i, j = i - 1, j - 1
+        elif score[i][j] == score[i - 1][j]:
+            i -= 1
+        else:
+            j -= 1
+    return pairs[::-1]
+
+
 def _align(old_sigs: list, new_sigs: list) -> AxisMap:
     n_old, n_new = len(old_sigs), len(new_sigs)
     if old_sigs == new_sigs:
@@ -93,14 +121,18 @@ def _align(old_sigs: list, new_sigs: list) -> AxisMap:
             for k in range(i2 - i1):
                 m.fwd[i1 + k + 1] = j1 + k + 1
         elif tag == "replace":
-            common = min(i2 - i1, j2 - j1)
-            for k in range(common):
-                m.fwd[i1 + k + 1] = j1 + k + 1
-            for k in range(common, i2 - i1):
-                m.fwd[i1 + k + 1] = None
-                m.deleted.append(i1 + k + 1)
-            for k in range(common, j2 - j1):
-                m.inserted.append(j1 + k + 1)
+            pairs = _pair_block(old_sigs[i1:i2], new_sigs[j1:j2])
+            po = {a for a, _ in pairs}
+            pn = {b for _, b in pairs}
+            for a, b in pairs:
+                m.fwd[i1 + a + 1] = j1 + b + 1
+            for a in range(i2 - i1):
+                if a not in po:
+                    m.fwd[i1 + a + 1] = None
+                    m.deleted.append(i1 + a + 1)
+            for b in range(j2 - j1):
+                if b not in pn:
+                    m.inserted.append(j1 + b + 1)
         elif tag == "delete":
             for k in range(i1, i2):
                 m.fwd[k + 1] = None

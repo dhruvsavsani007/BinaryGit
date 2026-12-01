@@ -1,10 +1,12 @@
 import type {
+  Branch,
   ChangedFile,
   Commit,
   ConflictFile,
   FileDiff,
   Health,
   MergeSession,
+  MergeState,
   RepoSummary,
   Settings,
   SheetCells,
@@ -105,7 +107,7 @@ export const api = {
   recentRepos: () => get<{ path: string; exists: boolean }[]>("/api/repos/recent"),
   openRepo: (path: string) => post<RepoSummary>("/api/repo/open", { path }),
   summary: (repo: string) => get<RepoSummary>(`/api/repo/summary${qs({ repo })}`),
-  branches: (repo: string) => get<{ current: string | null; branches: string[] }>(`/api/repo/branches${qs({ repo })}`),
+  branches: (repo: string) => get<{ current: string | null; branches: Branch[] }>(`/api/repo/branches${qs({ repo })}`),
   log: (repo: string, path: string | null, limit = 200) => get<Commit[]>(`/api/repo/log${qs({ repo, path, limit })}`),
   compare: (repo: string, a: string, b: string) => get<ChangedFile[]>(`/api/repo/compare${qs({ repo, a, b })}`),
   stage: (repo: string, paths: string[]) => post<{ ok: boolean }>("/api/repo/stage", { repo, paths }),
@@ -116,7 +118,7 @@ export const api = {
   diffReportUrl: (p: DiffParams, format: string) => `/api/diff/report${qs({ repo: p.repo, path: p.path, old: p.old, new: p.new, old_path: p.old_path, format })}`,
   diffUpload: (name: string, old_b64: string, new_b64: string, ignore_formatting = false) =>
     post<FileDiff>("/api/diff/upload", { name, old_b64, new_b64, ignore_formatting }),
-  conflicts: (repo: string) => get<{ merge: boolean; files: ConflictFile[] }>(`/api/conflicts${qs({ repo })}`),
+  conflicts: (repo: string) => get<{ merge: MergeState | null; files: ConflictFile[] }>(`/api/conflicts${qs({ repo })}`),
   newSession: (repo: string, path: string) => post<MergeSession>("/api/merge/sessions", { repo, path }),
   session: (sid: string) => get<MergeSession>(`/api/merge/sessions/${encodeURIComponent(sid)}`),
   resolve: (sid: string, conflict_id: string, choice: string, manual?: string) =>

@@ -52,6 +52,12 @@ async def bg_error(_, exc: BinaryGitError):
     return JSONResponse(exc.to_dict(), status_code=status)
 
 
+@app.exception_handler(HTTPException)
+async def http_error(_, exc: HTTPException):
+    return JSONResponse({"code": "http_" + str(exc.status_code), "message": str(exc.detail)},
+                        status_code=exc.status_code)
+
+
 @app.exception_handler(KeyError)
 async def key_error(_, exc: KeyError):
     return JSONResponse({"code": "not_found", "message": f"Not found: {exc}"}, status_code=404)
@@ -265,7 +271,7 @@ def conflicts(repo: str | None = None):
         item = {"path": c["path"], "stages": sorted(c["stages"]), **workspace.format_of(c["path"])}
         if item["merge"] and 2 in c["stages"] and 3 in c["stages"]:
             try:
-                e = manager.from_conflict(r, c["path"])
+                e = manager.from_conflict(r, c["path"], reuse=True)   # keep unsaved decisions
                 d = e.session.to_dict()
                 item.update({"session_id": e.id, "conflict_count": d["conflict_count"],
                              "unresolved_count": d["unresolved_count"], "categories": d["categories"],
@@ -328,7 +334,8 @@ def preview(sid: str):
 
 @app.post("/api/merge/sessions/{sid}/apply")
 def apply(sid: str, body: Apply):
-    res = manager.apply(sid, confirm=body.confirm, mark_resolved=body.mark_resolved)
+    res = manager.apply(sid, confirm=body.confirm, mark_resolved=body.mark_resolved,
+                        backup=settings_mod.load().create_backups)
     return {"applied": res, "session": manager.get(sid).to_dict()}
 
 
@@ -426,6 +433,9 @@ async def jobs(ws: WebSocket):
                 await ws.send_json({"id": job_id, "type": "result", "data": result})
             except BinaryGitError as exc:
                 await ws.send_json({"id": job_id, "type": "error", "error": exc.to_dict()})
+            except HTTPException as exc:
+                await ws.send_json({"id": job_id, "type": "error",
+                                    "error": {"code": "http_" + str(exc.status_code), "message": str(exc.detail)}})
             except Exception as exc:  # noqa: BLE001
                 await ws.send_json({"id": job_id, "type": "error", "error": {"code": "error", "message": str(exc)}})
     except WebSocketDisconnect:
@@ -455,7 +465,8 @@ def spa(full_path: str):
 def run(host: str = "127.0.0.1", port: int = 8765, repo: str | None = None, open_browser: bool = True):
     import uvicorn
     if repo:
-        DEFAULT_REPO["path"] = str(GitRepo.discover(repo).root)
+        DEFAULT_REPO["path"] = str(GitRepo.discover(repo, settings_mod.load().git_path).root)
+        settings_mod.remember_repo(DEFAULT_REPO["path"])
     if host not in ("127.0.0.1", "localhost", "::1"):
         print("WARNING: binding to a non-loopback address exposes repository access to the network.")
         ALLOWED_HOSTS.add(host)

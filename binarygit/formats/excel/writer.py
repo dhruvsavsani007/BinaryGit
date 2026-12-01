@@ -17,7 +17,7 @@ import xml.etree.ElementTree as ET
 
 from binarygit.core.errors import MergeError
 from binarygit.core.opc import (CT_PART, Package, Rel, build_content_types, build_rels, parse_content_types,
-                                parse_rels)
+                                parse_rels, part_ext)
 from binarygit.core.xmlutil import (_tag_end, canon, escape_attr, escape_text, local, parse_xml, replace_root_attrs,
                                     root_nsmap, serialize, splice_children, top_level_spans)
 from binarygit.formats.excel.merge import ExcelMergeSession, OutSheet
@@ -599,7 +599,7 @@ class _Writer:
         have = {pn.lower() for pn, _ in ov_list}
         for part, ct in self.extra_ct.items():
             if part in self.parts and "/" + part.lower() not in have:
-                ext = posixpath.splitext(part)[1].lstrip(".").lower()
+                ext = part_ext(part)
                 if defaults.get(ext) == ct:
                     continue
                 ov_list.append(("/" + part, ct))
@@ -607,7 +607,7 @@ class _Writer:
         for part in self.parts:
             if part == CT_PART or part.endswith("/") or "/" + part.lower() in have:
                 continue
-            ext = posixpath.splitext(part)[1].lstrip(".").lower()
+            ext = part_ext(part)
             if ext not in defaults:
                 tct = self.s.t.package.content_type(part) or "application/octet-stream"
                 defaults[ext] = tct

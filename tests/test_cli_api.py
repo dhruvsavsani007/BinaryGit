@@ -172,3 +172,25 @@ def test_api_settings_roundtrip(client):
     s = client.put("/api/settings", json={"ignore_formatting": True, "conflict_output": "bogus"}, headers=H).json()
     assert s["ignore_formatting"] is True and s["conflict_output"] == "ours"
     assert client.get("/api/settings").json()["ignore_formatting"] is True
+
+
+def test_api_conflicts_keeps_decisions_and_error_shape(client, repo):
+    repo.write("b.xlsx", factory.simple())
+    repo.commit("base")
+    repo.git("checkout", "-q", "-b", "f")
+    repo.write("b.xlsx", factory.simple(lambda wb: wb["Sheet1"].__setitem__("A1", 2)))
+    repo.commit("t")
+    repo.git("checkout", "-q", "main")
+    repo.write("b.xlsx", factory.simple(lambda wb: wb["Sheet1"].__setitem__("A1", 3)))
+    repo.commit("o")
+    repo.install_driver()
+    repo.git("merge", "f", "--no-edit", check=False)
+    r = str(repo.path)
+    f = client.get("/api/conflicts", params={"repo": r}).json()["files"][0]
+    sess = client.get(f"/api/merge/sessions/{f['session_id']}").json()
+    client.post(f"/api/merge/sessions/{f['session_id']}/resolve",
+                json={"conflict_id": sess["conflicts"][0]["id"], "choice": "theirs"}, headers=H)
+    again = client.get("/api/conflicts", params={"repo": r}).json()["files"][0]
+    assert again["session_id"] == f["session_id"] and again["unresolved_count"] == 0
+    err = client.get(f"/api/merge/sessions/{f['session_id']}/sheet", params={"name": "Sheet1", "side": "bogus"})
+    assert err.status_code == 400 and "message" in err.json()

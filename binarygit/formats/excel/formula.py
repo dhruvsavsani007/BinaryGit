@@ -11,6 +11,7 @@ references because a reference may not be followed by ``(``.
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 from typing import Callable
 
 from binarygit.formats.excel.refs import MAX_COL, MAX_ROW, col_index, col_letter
@@ -276,13 +277,31 @@ def rename_sheets(formula: str, mapping: dict[str, str]) -> str:
     return transform(formula, fn)
 
 
+@lru_cache(maxsize=262_144)
 def strip_refs(formula: str) -> str:
     """Formula with every reference replaced by a placeholder (structure
     signature, insensitive to row/column shifts)."""
     return transform(formula, lambda t: "§")
 
 
+@lru_cache(maxsize=65_536)
+def _referenced_sheets(formula: str) -> frozenset[str]:
+    found: set[str] = set()
+
+    def fn(t: RefToken):
+        if t.sheet:
+            found.add(t.sheet)
+        return None
+
+    transform(formula, fn)
+    return frozenset(found)
+
+
 def referenced_sheets(formula: str) -> set[str]:
+    return set(_referenced_sheets(formula))
+
+
+def _referenced_sheets_uncached(formula: str) -> set[str]:
     found: set[str] = set()
 
     def fn(t: RefToken):

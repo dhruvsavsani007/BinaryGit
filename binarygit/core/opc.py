@@ -40,6 +40,12 @@ class Rel:
         return self.type.rsplit("/", 1)[-1]
 
 
+def part_ext(name: str) -> str:
+    """OPC extension of a part name ('_rels/.rels' -> 'rels')."""
+    base = name.rsplit("/", 1)[-1]
+    return base.rsplit(".", 1)[1].lower() if "." in base else ""
+
+
 def check_part_name(name: str) -> None:
     if _BAD_NAME.search(name):
         raise UnsafeArchiveError(f"Unsafe path inside archive: {name!r}")
@@ -169,8 +175,7 @@ class Package:
         ct = overrides.get("/" + part.lstrip("/").lower())
         if ct:
             return ct
-        ext = posixpath.splitext(part)[1].lstrip(".").lower()
-        return defaults.get(ext)
+        return defaults.get(part_ext(part))
 
     def main_part(self) -> str:
         for r in self.rels(""):

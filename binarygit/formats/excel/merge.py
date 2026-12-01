@@ -132,6 +132,7 @@ class ExcelMergeSession(MergeSession):
         self.calc_props: dict = dict(ours.calc_props)
         self.core_props: dict = dict(ours.core_props)
         self.parts: dict[str, bytes | None] = {}        # opaque part decisions (path -> bytes|None=delete)
+        self._proj_cache: dict[tuple, str] = {}
         self.part_origin: dict[str, str] = {}
         self._note_count = 0
         if ours.has_macros or theirs.has_macros:
@@ -174,6 +175,12 @@ class ExcelMergeSession(MergeSession):
         """Express a base formula in ``side``'s coordinate & naming space."""
         if formula is None:
             return None
+        ck = (formula, side, fkey)
+        hit = self._proj_cache.get(ck)
+        if hit is not None:
+            return hit
+        if self._proj_noop(side):
+            return formula
         f = formula
         bname = self.side_name("b", fkey) or ""
         for key, (sside, rmap, cmap) in self.struct.items():
@@ -186,7 +193,20 @@ class ExcelMergeSession(MergeSession):
             sn = self.side_name(side, key)
             if sn and sn != s.name:
                 ren[s.name] = sn
-        return fx.rename_sheets(f, ren)
+        f = fx.rename_sheets(f, ren)
+        self._proj_cache[ck] = f
+        return f
+
+    def _proj_noop(self, side: str) -> bool:
+        """True when projecting base formulas into ``side`` changes nothing
+        (no structural maps for that side and no renamed sheets)."""
+        if any(v[0] in (side, "both") for v in self.struct.values()):
+            return False
+        for key, s in self.side_sheet["b"].items():
+            sn = self.side_name(side, key)
+            if sn and sn != s.name:
+                return False
+        return True
 
     def to_output(self, formula: str | None, origin: str | None, fkey: str) -> str | None:
         """Express a formula that came from ``origin`` in the output space."""

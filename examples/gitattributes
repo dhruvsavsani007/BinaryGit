@@ -1,0 +1,15 @@
+# .gitattributes - route Excel workbooks through BinaryGit.
+# `binarygit install` writes these lines for you.
+
+*.xlsx diff=binarygit merge=binarygit
+*.xlsm diff=binarygit merge=binarygit
+*.xltx diff=binarygit merge=binarygit
+*.xltm diff=binarygit merge=binarygit
+
+# Legacy binary workbooks: readable diffs, but merges always stop as a
+# conflict (BIFF files cannot be rewritten safely).
+*.xls  diff=binarygit merge=binarygit
+*.xlsb diff=binarygit merge=binarygit
+
+# Optional: cell-aware merging for CSV files
+# *.csv diff=binarygit merge=binarygit

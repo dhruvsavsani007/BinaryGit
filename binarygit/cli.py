@@ -70,7 +70,7 @@ def apply_rules(session, rules: list[dict]) -> int:
 
 def print_conflicts(session, stream=sys.stdout):
     for c in session.conflicts:
-        loc = f"{c.sheet or ''}{'!' + c.ref if c.ref else ''}" or "-"
+        loc = (f"{c.sheet}!{c.ref}" if c.sheet and c.ref else c.sheet or c.ref) or "-"
         state = c.resolution or "UNRESOLVED"
         stream.write(f"  [{c.id}] {c.category:<20} {loc:<22} base={c.base!r} ours={c.ours!r} theirs={c.theirs!r}  -> {state}\n")
 
