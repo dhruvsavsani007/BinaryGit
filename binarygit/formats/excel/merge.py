@@ -28,6 +28,8 @@ Algorithm (see docs/ARCHITECTURE.md for the long version)
 
 from __future__ import annotations
 
+import copy
+
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -35,6 +37,7 @@ from binarygit.core.model import (CHOICE_BASE, CHOICE_MANUAL, CHOICE_OURS, CHOIC
                                   MergeNote, MergeSession, ValidationReport)
 from binarygit.formats.excel import formula as fx
 from binarygit.formats.excel.align import AxisMap, align_sheets
+from binarygit.formats.excel.space import SheetSpace, combine_axis
 from binarygit.formats.excel.diff import describe_cell, match_sheets, part_kind
 from binarygit.formats.excel.model import Cell, DefinedName, RuleSet, Sheet, Workbook
 from binarygit.formats.excel.parser import _VOLATILE_CORE, norm_row_attrs
@@ -124,7 +127,7 @@ class ExcelMergeSession(MergeSession):
         self.sheets: dict[str, OutSheet] = {}
         self.order: list[str] = []
         self.side_sheet: dict[str, dict[str, Sheet]] = {"b": {}, "o": {}, "t": {}}
-        self.struct: dict[str, tuple[str, AxisMap, AxisMap]] = {}   # key -> (side, rmap, cmap)
+        self.space: dict[str, SheetSpace] = {}     # sheets with rows/cols inserted or deleted
         self.names: dict[tuple, tuple[DefinedName, str]] = {}      # key -> (name, origin)
         self.wb_props: dict = dict(ours.wb_props)
         self.wb_protection: dict | None = ours.wb_protection
@@ -182,11 +185,13 @@ class ExcelMergeSession(MergeSession):
             return formula
         f = formula
         bname = self.side_name("b", fkey) or ""
-        for key, (sside, rmap, cmap) in self.struct.items():
-            if sside in (side, "both"):
-                tgt = self.side_name("b", key)
-                if tgt:
-                    f = fx.remap_axes(f, bname, tgt, rmap.map, cmap.map)
+        for key, sp in self.space.items():
+            rm, cm = sp.from_base(side)
+            if rm.is_identity and cm.is_identity:
+                continue
+            tgt = self.side_name("b", key)
+            if tgt:
+                f = fx.remap_axes(f, bname, tgt, rm.map, cm.map)
         ren = {}
         for key, s in self.side_sheet["b"].items():
             sn = self.side_name(side, key)
@@ -199,7 +204,7 @@ class ExcelMergeSession(MergeSession):
     def _proj_noop(self, side: str) -> bool:
         """True when projecting base formulas into ``side`` changes nothing
         (no structural maps for that side and no renamed sheets)."""
-        if any(v[0] in (side, "both") for v in self.struct.values()):
+        if any(not SheetSpace.identity_pair(sp.from_base(side)) for sp in self.space.values()):
             return False
         for key, s in self.side_sheet["b"].items():
             sn = self.side_name(side, key)
@@ -208,22 +213,20 @@ class ExcelMergeSession(MergeSession):
         return True
 
     def to_output(self, formula: str | None, origin: str | None, fkey: str) -> str | None:
-        """Express a formula that came from ``origin`` in the output space."""
+        """Express a formula that came from ``origin`` (o|t|b) in the output space."""
         if formula is None or origin in (None, "m"):
             return formula
-        if origin == "b":
-            side_space = "b"
-        else:
-            side_space = origin
         f = formula
-        fname = self.side_name(side_space, fkey) or self.out_name(fkey) or ""
-        for key, (sside, rmap, cmap) in self.struct.items():
-            if side_space == "b" or (sside != side_space and sside != "both"):
-                tgt = self.side_name(side_space, key)
-                if tgt:
-                    f = fx.remap_axes(f, fname, tgt, rmap.map, cmap.map)
+        fname = self.side_name(origin, fkey) or self.out_name(fkey) or ""
+        for key, sp in self.space.items():
+            rm, cm = sp.to_out(origin)
+            if rm.is_identity and cm.is_identity:
+                continue
+            tgt = self.side_name(origin, key)
+            if tgt:
+                f = fx.remap_axes(f, fname, tgt, rm.map, cm.map)
         ren = {}
-        for key, s in self.side_sheet[side_space].items():
+        for key, s in self.side_sheet[origin].items():
             on = self.out_name(key)
             if on and on != s.name:
                 ren[s.name] = on
@@ -280,24 +283,21 @@ class ExcelMergeSession(MergeSession):
             if bs is not None and os_ is not None and ts is not None and bs.kind == "worksheet":
                 rm_o, cm_o = align_sheets(bs.cells, os_.cells)
                 rm_t, cm_t = align_sheets(bs.cells, ts.cells)
-                aligned[key] = (rm_o, cm_o, rm_t, cm_t)
                 so = not (rm_o.is_identity and cm_o.is_identity)
                 st = not (rm_t.is_identity and cm_t.is_identity)
-                if so and st:
-                    if rm_o.signature() == rm_t.signature() and cm_o.signature() == cm_t.signature():
-                        self.struct[key] = ("both", rm_o, cm_o)
+                conflict = False
+                if so or st:
+                    rows = combine_axis(rm_o, rm_t, self._same_inserts(os_, ts, 0))
+                    cols = combine_axis(cm_o, cm_t, self._same_inserts(os_, ts, 1))
+                    if rows.conflicting_gaps or cols.conflicting_gaps:
+                        conflict = True
                     else:
-                        self.struct[key] = ("conflict", rm_o, cm_o)
-                elif so:
-                    self.struct[key] = ("o", rm_o, cm_o)
-                elif st:
-                    self.struct[key] = ("t", rm_t, cm_t)
+                        self.space[key] = SheetSpace((rm_o, cm_o), (rm_t, cm_t), (rows.b2out, cols.b2out),
+                                                     (rows.o2out, cols.o2out), (rows.t2out, cols.t2out))
+                aligned[key] = (rm_o, cm_o, rm_t, cm_t, conflict)
 
         for key, bs, os_, ts in triples:
             self._merge_sheet_triple(key, bs, os_, ts, aligned.get(key))
-        # struct entries marked "conflict" are not used for formula projection
-        for key in [k for k, v in self.struct.items() if v[0] == "conflict"]:
-            del self.struct[key]
 
         self._merge_order(triples)
         self._merge_names()
@@ -328,7 +328,7 @@ class ExcelMergeSession(MergeSession):
                                                     f"Sheet '{os_.name}' was added on both branches with different content")
                     return
                 ident = AxisMap.identity(0)
-                self._merge_sheet(key, empty, os_, ts, (ident, ident, ident, ident))
+                self._merge_sheet(key, empty, os_, ts, (ident, ident, ident, ident, False))
                 del self.side_sheet["b"][key]
                 self.note("both", f"Sheet '{os_.name}' added on both branches; contents merged cell by cell", os_.name)
                 return
@@ -453,29 +453,48 @@ class ExcelMergeSession(MergeSession):
         c.apply = apply
 
     # ---- worksheet content -------------------------------------------
+    @staticmethod
+    def _same_inserts(os_: Sheet, ts: Sheet, axis: int):
+        """Do ours' and theirs' inserted rows (axis 0) / columns (axis 1) hold
+        identical content?  Identical insertions at the same place merge."""
+        def bags(sheet: Sheet) -> dict[int, list]:
+            res: dict[int, list] = {}
+            for k, c in sheet.cells.items():
+                if c.has_content:
+                    res.setdefault(k[axis], []).append(repr(c.content_key()))
+            return res
+        cache: dict[str, dict] = {}
+
+        def same(oi: list[int], ti: list[int]) -> bool:
+            if len(oi) != len(ti):
+                return False
+            bo = cache.setdefault("o", bags(os_))
+            bt = cache.setdefault("t", bags(ts))
+            return all(sorted(bo.get(a, [])) == sorted(bt.get(b, [])) for a, b in zip(oi, ti, strict=True))
+        return same
+
     def _merge_sheet(self, key, bs: Sheet, os_: Sheet, ts: Sheet, aligned):
         out = OutSheet(key=key, name=os_.name, state=os_.state, template=os_, ours_sheet=os_)
         out.dv_attrs = dict(os_.dv_attrs)
         self.sheets[key] = out
-        rm_o, cm_o, rm_t, cm_t = aligned
-        struct = self.struct.get(key)
+        rm_o, cm_o, rm_t, cm_t, struct_conflict = aligned
         name = os_.name
-        if struct and struct[0] == "conflict":
+        if struct_conflict:
             out.assign_from(os_, "o")
             out.template = os_
             c = self.conflict(category="structure", sheet=name,
-                              description=(f"Rows/columns were inserted or deleted differently on both branches in "
-                                           f"sheet '{bs.name}'. Choose which branch's version of the whole sheet to keep."),
+                              description=(f"Rows/columns were inserted at the same place with different content on "
+                                           f"both branches in sheet '{bs.name}'. Choose which branch's version of the "
+                                           f"whole sheet to keep."),
                               base=None,
                               ours=_struct_desc(rm_o, cm_o), theirs=_struct_desc(rm_t, cm_t))
             self._bind_sheet_choice(c, out, os_, ts)
             return
-        T = "o"
-        if struct and struct[0] == "t":
-            T = "t"
-            out.template = ts
+        ident = (AxisMap.identity(0), AxisMap.identity(0))
+        sp = self.space.get(key) or SheetSpace((rm_o, cm_o), (rm_t, cm_t), ident, ident, ident)
         sides = {"o": (os_, rm_o, cm_o), "t": (ts, rm_t, cm_t)}
-        N = "t" if T == "o" else "o"
+        rb, cb = sp.b2out
+        s2out = {"o": sp.o2out, "t": sp.t2out}
 
         # -- skeleton / template -----------------------------------------
         sk = self._three(bs.skeleton, os_.skeleton, ts.skeleton)
@@ -484,25 +503,23 @@ class ExcelMergeSession(MergeSession):
             self.note("t", f"Took theirs' sheet objects/layout for '{name}' (drawings, links, page setup)", name)
         elif sk == "conflict":
             c = self.conflict(category="sheet_objects", sheet=name,
-                              description=(f"Sheet objects/layout of '{bs.name}' (drawings, charts anchors, hyperlinks, "
-                                           f"autofilter, page setup, extensions) changed on both branches; these cannot "
+                              description=(f"Sheet objects/layout of '{bs.name}' (drawings, charts anchors, "
+                                           f"page setup, extensions) changed on both branches; these cannot "
                                            f"be combined automatically. Cell data is merged independently."),
                               base=None, ours="ours' layout", theirs="theirs' layout")
             c.apply = lambda ch, mv, out=out: setattr(out, "template", ts if ch == CHOICE_THEIRS else os_)
-        elif sk == "same" and T == "t":
-            out.template = ts
 
         # -- cells --------------------------------------------------------
         keys = set(bs.cells)
-        extra_T: list[tuple[int, int]] = []
+        extra: dict[str, list[tuple[int, int]]] = {"o": [], "t": []}
         for side in SIDES:
             s, rm, cm = sides[side]
             for (r, c) in s.cells:
-                br, bc = rm.inverse_map(r), cm.inverse_map(c)
-                if br is not None and bc is not None:
-                    keys.add((br, bc))
-                elif side == T:
-                    extra_T.append((r, c))
+                br, bcol = rm.inverse_map(r), cm.inverse_map(c)
+                if br is not None and bcol is not None:
+                    keys.add((br, bcol))
+                else:
+                    extra[side].append((r, c))
         dflt = {"b": bs.src.styles.default_key, "o": os_.src.styles.default_key, "t": ts.src.styles.default_key}
         # array formulas are merged as one unit per (overlapping) range
         regions = self._array_regions(bs, sides)
@@ -519,7 +536,8 @@ class ExcelMergeSession(MergeSession):
             bc = bs.cells.get(k)
             oc = os_.cells.get(po) if po else None
             tc = ts.cells.get(pt) if pt else None
-            target = po if T == "o" else pt
+            target = (rb.map(k[0]), cb.map(k[1]))
+            target = None if None in target else target
             # content facet (base projected into each side's space)
             kb_o = self._ckey(bc, self.project_base(bc.formula if bc else None, "o", key))
             kb_t = self._ckey(bc, self.project_base(bc.formula if bc else None, "t", key))
@@ -534,15 +552,18 @@ class ExcelMergeSession(MergeSession):
             sch_t = stt != sb and pt is not None
 
             if target is None:
-                # the row/column was deleted by the structural side
-                n_cell, n_changed = (tc, ch_t or sch_t) if T == "o" else (oc, ch_o or sch_o)
-                if n_changed:
-                    nref = a1(*(pt if T == "o" else po))
+                # the row/column was deleted by one side (or both)
+                if po is None and pt is None:
+                    continue
+                deleter, keeper = ("o", "t") if po is None else ("t", "o")
+                changed = (ch_t or sch_t) if keeper == "t" else (ch_o or sch_o)
+                if changed:
+                    kref = a1(*(pt if keeper == "t" else po))
                     c = self.conflict(
-                        category="structure", sheet=name, ref=nref,
-                        description=(f"{SIDE_NAME[T].capitalize()} deleted the row/column containing {bs.name}!{a1(*k)}, "
-                                     f"but {SIDE_NAME[N]} modified that cell. Keeping {SIDE_NAME[N]}'s change requires "
-                                     f"taking {SIDE_NAME[N]}'s whole sheet."),
+                        category="structure", sheet=name, ref=kref,
+                        description=(f"{SIDE_NAME[deleter].capitalize()} deleted the row/column containing "
+                                     f"{bs.name}!{a1(*k)}, but {SIDE_NAME[keeper]} modified that cell. Keeping "
+                                     f"{SIDE_NAME[keeper]}'s change requires taking {SIDE_NAME[keeper]}'s whole sheet."),
                         base=describe_cell(bc), ours=describe_cell(oc) if po else "(row/column deleted)",
                         theirs=describe_cell(tc) if pt else "(row/column deleted)")
                     self._bind_sheet_choice(c, out, os_, ts)
@@ -550,7 +571,7 @@ class ExcelMergeSession(MergeSession):
 
             # decide content
             if not ch_o and not ch_t:
-                content, corigin = (oc, "o") if T == "o" else (tc, "t")
+                content, corigin = (oc, "o") if po is not None else (tc, "t")
             elif ch_o and not ch_t:
                 content, corigin = oc, "o"
             elif ch_t and not ch_o:
@@ -561,7 +582,7 @@ class ExcelMergeSession(MergeSession):
                 content, corigin = oc, "conflict"
             # decide style
             if not sch_o and not sch_t:
-                scell, sorigin = (oc, "o") if T == "o" else (tc, "t")
+                scell, sorigin = (oc, "o") if po is not None else (tc, "t")
             elif sch_o and not sch_t:
                 scell, sorigin = oc, "o"
             elif sch_t and not sch_o:
@@ -575,8 +596,8 @@ class ExcelMergeSession(MergeSession):
             if cell is not None:
                 out.cells[target] = cell
             ref_out = a1(*target)
-            if (corigin == "t" and ch_t) or (corigin == "o" and ch_o and T == "t"):
-                self.note(corigin, f"{name}!{ref_out}: {describe_cell(bc)!r} -> {describe_cell(content)!r}", name, ref_out)
+            if corigin == "t" and ch_t:
+                self.note("t", f"{name}!{ref_out}: {describe_cell(bc)!r} -> {describe_cell(content)!r}", name, ref_out)
             if sorigin == "t" and sch_t:
                 self.note("t", f"{name}!{ref_out}: formatting from theirs", name, ref_out)
 
@@ -599,26 +620,50 @@ class ExcelMergeSession(MergeSession):
                 c.apply = self._style_applier(out, target, {"o": oc, "t": tc, "b": bc})
 
         for region in regions:
-            self._merge_array_region(out, name, key, region, bs, sides, T)
+            self._merge_array_region(out, name, key, region, bs, sides, sp)
 
-        # cells in rows/columns inserted by the structural side
-        for pos in extra_T:
-            cell = sides[T][0].cells[pos]
-            out.cells[pos] = _with_origin(cell, T)
-        if extra_T and T == "t":
-            self.note("t", f"{name}: {len(extra_T)} cells in inserted rows/columns taken from theirs", name)
+        # cells in rows/columns inserted by either side
+        lost: dict[str, int] = {}
+        for side in SIDES:
+            s = sides[side][0]
+            r2, c2 = s2out[side]
+            placed = 0
+            for (r, c) in extra[side]:
+                cell = s.cells[(r, c)]
+                tgt = (r2.map(r), c2.map(c))
+                if None in tgt:
+                    if cell.has_content:
+                        lost[side] = lost.get(side, 0) + 1
+                    continue
+                if side == "t" and tgt in out.cells:
+                    continue      # identical insertion on both sides: already placed from ours
+                out.cells[tgt] = _with_origin(cell, side, row=tgt[0], col=tgt[1])
+                placed += 1
+            if placed and side == "t":
+                self.note("t", f"{name}: {placed} cells in rows/columns inserted by theirs", name)
+        for side, n_lost in lost.items():
+            other = "t" if side == "o" else "o"
+            c = self.conflict(category="structure", sheet=name,
+                              description=(f"{SIDE_NAME[side].capitalize()} added {n_lost} cell(s) in new rows that "
+                                           f"lie in columns {SIDE_NAME[other]} deleted (or vice versa). Keeping them "
+                                           f"requires taking {SIDE_NAME[side]}'s whole sheet."),
+                              base=None, ours=f"{n_lost} cell(s)" if side == "o" else "columns deleted",
+                              theirs=f"{n_lost} cell(s)" if side == "t" else "columns deleted")
+            self._bind_sheet_choice(c, out, os_, ts)
 
         # -- row & column attributes ------------------------------------
-        self._merge_axis_attrs(out, "rows", bs, os_, ts, rm_o, rm_t, T)
-        self._merge_axis_attrs(out, "cols", bs, os_, ts, cm_o, cm_t, T)
+        self._merge_axis_attrs(out, "rows", bs, os_, ts, rm_o, rm_t, sp.b2out[0], sp.o2out[0], sp.t2out[0])
+        self._merge_axis_attrs(out, "cols", bs, os_, ts, cm_o, cm_t, sp.b2out[1], sp.o2out[1], sp.t2out[1])
 
-        # -- keyed collections --------------------------------------------
-        structural = struct is not None
-        self._merge_merged(out, bs, os_, ts, T, structural)
+        # -- keyed collections, compared in output coordinates ---------------
+        self._merge_merged(out, _remap_ranges(bs.merged, sp.b2out), _remap_ranges(os_.merged, sp.o2out),
+                           _remap_ranges(ts.merged, sp.t2out))
         self._merge_keyed(out, "cond", "conditional_format", "conditional formatting",
-                          bs.cond_formats, os_.cond_formats, ts.cond_formats, T, structural)
+                          _remap_rules(bs.cond_formats, sp.b2out, "cf"), _remap_rules(os_.cond_formats, sp.o2out, "cf"),
+                          _remap_rules(ts.cond_formats, sp.t2out, "cf"))
         self._merge_keyed(out, "dv", "data_validation", "data validation",
-                          bs.validations, os_.validations, ts.validations, T, structural)
+                          _remap_rules(bs.validations, sp.b2out, "dv"), _remap_rules(os_.validations, sp.o2out, "dv"),
+                          _remap_rules(ts.validations, sp.t2out, "dv"))
         # protection
         pr = self._three(bs.protection, os_.protection, ts.protection)
         out.protection = os_.protection
@@ -686,8 +731,10 @@ class ExcelMergeSession(MergeSession):
             groups = rest + [s]
         return groups
 
-    def _merge_array_region(self, out: OutSheet, name: str, key: str, region: set, bs: Sheet, sides: dict, T: str):
-        mT = (sides[T][1], sides[T][2])
+    def _merge_array_region(self, out: OutSheet, name: str, key: str, region: set, bs: Sheet, sides: dict,
+                            sp: SheetSpace):
+        rb, cb = sp.b2out
+        s2out = {"o": sp.o2out, "t": sp.t2out}
 
         def side_cells(side):
             s, rm, cm = sides[side]
@@ -715,7 +762,7 @@ class ExcelMergeSession(MergeSession):
         so, st = sig(co, live_o), sig(ct, live_t)
         ch_o, ch_t = so != base_sig("o"), st != base_sig("t")
         if not ch_o and not ch_t:
-            winner = T
+            winner = "o"
         elif ch_o and not ch_t:
             winner = "o"
         elif ch_t and not ch_o:
@@ -725,16 +772,16 @@ class ExcelMergeSession(MergeSession):
         else:
             winner = "conflict"
 
-        targets = [(mT[0].map(k[0]), mT[1].map(k[1])) for k in region]
+        targets = [(rb.map(k[0]), cb.map(k[1])) for k in region]
         targets = [t for t in targets if None not in t]
         rng = range_str(min(r for r, _ in targets), min(c for _, c in targets),
                         max(r for r, _ in targets), max(c for _, c in targets)) if targets else "?"
 
         def place(side: str):
             cells = co if side == "o" else ct
-            s, rm, cm = sides[side]
+            r2, c2 = s2out[side]
             for k in region:
-                tgt = (mT[0].map(k[0]), mT[1].map(k[1]))
+                tgt = (rb.map(k[0]), cb.map(k[1]))
                 if None in tgt:
                     continue
                 out.cells.pop(tgt, None)
@@ -742,14 +789,11 @@ class ExcelMergeSession(MergeSession):
                 if cell is None:
                     continue
                 c = _with_origin(cell, side, row=tgt[0], col=tgt[1])
-                if c.fkind == "array" and c.fattrs.get("ref") and side != T:
+                if c.fkind == "array" and c.fattrs.get("ref") and not (r2.is_identity and c2.is_identity):
                     # re-anchor the array range into the output coordinate space
                     try:
-                        r1, c1, r2, c2 = parse_range(c.fattrs["ref"])
-                        corners = []
-                        for rr, cc in ((r1, c1), (r2, c2)):
-                            br, bcol = rm.inverse_map(rr), cm.inverse_map(cc)
-                            corners.append((mT[0].map(br) if br else None, mT[1].map(bcol) if bcol else None))
+                        r1, c1, rr2, cc2 = parse_range(c.fattrs["ref"])
+                        corners = [(r2.map(r1), c2.map(c1)), (r2.map(rr2), c2.map(cc2))]
                         if all(None not in p for p in corners):
                             c.fattrs = dict(c.fattrs, ref=range_str(*corners[0], *corners[1]))
                     except ValueError:
@@ -836,40 +880,36 @@ class ExcelMergeSession(MergeSession):
                 cur.style, cur.style_src = scell.style, scell.style_src or scell.src
         return apply
 
-    def _merge_axis_attrs(self, out: OutSheet, attr: str, bs, os_, ts, m_o: AxisMap, m_t: AxisMap, T: str):
+    def _merge_axis_attrs(self, out: OutSheet, attr: str, bs, os_, ts, m_o: AxisMap, m_t: AxisMap,
+                          b2out: AxisMap, o2out: AxisMap, t2out: AxisMap):
         b, o, t = getattr(bs, attr), getattr(os_, attr), getattr(ts, attr)
         label = "row" if attr == "rows" else "column"
         fmt = str if attr == "rows" else col_letter
         result: dict[int, tuple[dict, Workbook]] = {}
         idx = set(b)
-        for i in o:
-            bi = m_o.inverse_map(i)
-            if bi is not None:
-                idx.add(bi)
-            elif T == "o":
-                result[i] = (o[i], os_.src)
-        for i in t:
-            bi = m_t.inverse_map(i)
-            if bi is not None:
-                idx.add(bi)
-            elif T == "t":
-                result[i] = (t[i], ts.src)
-        mT = m_o if T == "o" else m_t
+        for side_attrs, m, s2out, wb in ((o, m_o, o2out, os_.src), (t, m_t, t2out, ts.src)):
+            for i in side_attrs:
+                bi = m.inverse_map(i)
+                if bi is not None:
+                    idx.add(bi)
+                else:
+                    tgt = s2out.map(i)
+                    if tgt is not None and tgt not in result:
+                        result[tgt] = (side_attrs[i], wb)
         for i in sorted(idx):
             io_, it = m_o.map(i), m_t.map(i)
-            target = mT.map(i)
+            target = b2out.map(i)
             if target is None:
                 continue
             nb = norm_row_attrs(b.get(i), bs.src)
             no = norm_row_attrs(o.get(io_), os_.src) if io_ is not None else nb
             nt = norm_row_attrs(t.get(it), ts.src) if it is not None else nb
             w = self._three(nb, no, nt)
-            if w == "same" or w == "o":
-                src_attrs, wb = (o.get(io_), os_.src) if T == "o" or w == "o" else (t.get(it), ts.src)
-                if w == "same" and T == "t":
-                    src_attrs, wb = t.get(it), ts.src
-                if src_attrs:
-                    result[target] = (src_attrs, wb)
+            if w in ("same", "o"):
+                if io_ is not None and o.get(io_):
+                    result[target] = (o[io_], os_.src)
+                elif io_ is None and it is not None and t.get(it):
+                    result[target] = (t[it], ts.src)
             elif w == "t":
                 if t.get(it):
                     result[target] = (t[it], ts.src)
@@ -891,18 +931,8 @@ class ExcelMergeSession(MergeSession):
                 c.apply = apply
         setattr(out, attr, result)
 
-    def _merge_merged(self, out: OutSheet, bs, os_, ts, T, structural):
-        b, o, t = bs.merged, os_.merged, ts.merged
-        if structural:
-            n_set = t if T == "o" else o
-            out.merged = set(o if T == "o" else t)
-            if n_set != b:
-                c = self.conflict(category="merged_cells", sheet=out.name,
-                                  description=f"{out.name}: merged cells changed on one branch while rows/columns were "
-                                              f"inserted/deleted on the other",
-                                  base=sorted(b), ours=sorted(o), theirs=sorted(t))
-                c.apply = lambda ch, mv: setattr(out, "merged", set(t if ch == CHOICE_THEIRS else o))
-            return
+    def _merge_merged(self, out: OutSheet, b: set, o: set, t: set):
+        """Merged ranges, all already expressed in output coordinates."""
         added = (o - b) | (t - b)
         removed = (b - o) | (b - t)
         result = (b - removed) | added
@@ -919,19 +949,8 @@ class ExcelMergeSession(MergeSession):
             self.note("t", f"{out.name}: merged ranges {', '.join(sorted(at - ao))} from theirs", out.name)
 
     def _merge_keyed(self, out: OutSheet, attr: str, category: str, label: str,
-                     b: dict[str, RuleSet], o: dict[str, RuleSet], t: dict[str, RuleSet], T: str, structural: bool):
-        sig = lambda d: {k: v.sig for k, v in d.items()}  # noqa: E731
-        if structural:
-            n_d = t if T == "o" else o
-            setattr(out, attr, dict(o if T == "o" else t))
-            if sig(n_d) != sig(b):
-                c = self.conflict(category=category, sheet=out.name,
-                                  description=f"{out.name}: {label} changed on one branch while rows/columns were "
-                                              f"inserted/deleted on the other",
-                                  base=[v.desc for v in b.values()], ours=[v.desc for v in o.values()],
-                                  theirs=[v.desc for v in t.values()])
-                c.apply = lambda ch, mv: setattr(out, attr, dict(t if ch == CHOICE_THEIRS else o))
-            return
+                     b: dict[str, RuleSet], o: dict[str, RuleSet], t: dict[str, RuleSet]):
+        """Keyed three-way merge (keys are ranges in output coordinates)."""
         result: dict[str, RuleSet] = {}
         for k in sorted(set(b) | set(o) | set(t)):
             bv, ov, tv = b.get(k), o.get(k), t.get(k)
@@ -1177,6 +1196,47 @@ class ExcelMergeSession(MergeSession):
                        if k in self.sheets]
         d["features"] = {"ours": self.o.features, "theirs": self.t.features}
         return d
+
+
+def _remap_range(rng: str, maps: tuple[AxisMap, AxisMap]) -> str | None:
+    rm, cm = maps
+    r = fx.remap_axes(rng, "#", "#", rm.map, cm.map)
+    return None if r == "#REF!" else r
+
+
+def _remap_sqref(sqref: str, maps: tuple[AxisMap, AxisMap]) -> str | None:
+    parts = [p for p in (_remap_range(x, maps) for x in sqref.split()) if p]
+    return " ".join(parts) or None
+
+
+def _remap_ranges(ranges: set, maps: tuple[AxisMap, AxisMap]) -> set:
+    if SheetSpace.identity_pair(maps):
+        return set(ranges)
+    return {r for r in (_remap_range(x, maps) for x in ranges) if r}
+
+
+def _remap_rules(rules: dict[str, RuleSet], maps: tuple[AxisMap, AxisMap], kind: str) -> dict[str, RuleSet]:
+    """Move conditional formats / data validations (ranges *and* the
+    references inside their formulas) into output coordinates."""
+    if SheetSpace.identity_pair(maps):
+        return dict(rules)
+    from binarygit.core.xmlutil import local
+    from binarygit.formats.excel.parser import cf_signature, dv_signature
+    rm, cm = maps
+    res: dict[str, RuleSet] = {}
+    for sq, rs in rules.items():
+        nsq = _remap_sqref(sq, maps)
+        if not nsq:
+            continue
+        el = copy.deepcopy(rs.elem)
+        el.set("sqref", nsq)
+        holders = [ch for rule in el for ch in rule] if kind == "cf" else list(el)
+        for ch in holders:
+            if local(ch.tag) in ("formula", "formula1", "formula2") and ch.text:
+                ch.text = fx.remap_axes(ch.text, "#", "#", rm.map, cm.map)
+        sig, desc = cf_signature(el, rs.src) if kind == "cf" else dv_signature(el)
+        res[nsq] = RuleSet(nsq, sig, desc, el, rs.src)
+    return res
 
 
 def _struct_desc(rm: AxisMap, cm: AxisMap) -> str:

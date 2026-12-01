@@ -269,45 +269,22 @@ def _parse_worksheet(wb: Workbook, s: Sheet) -> None:
             s.protection = dict(el.attrib)
         elif ln == "conditionalFormatting":
             sq = el.get("sqref", "")
-            rules = []
-            descs = []
-            for rule in el:
-                if local(rule.tag) != "cfRule":
-                    continue
-                attrs = {k: v for k, v in rule.attrib.items() if k not in ("priority", "dxfId")}
-                dxf = wb.styles.dxf_flat(int(rule.get("dxfId"))) if rule.get("dxfId", "").isdigit() else {}
-                kids = [canon(ch) for ch in rule]
-                rules.append((sorted(attrs.items()), sorted(dxf.items()), kids))
-                formulas = [ch.text or "" for ch in rule if local(ch.tag) == "formula"]
-                d = rule.get("type", "?")
-                if rule.get("operator"):
-                    d += f" {rule.get('operator')}"
-                if formulas:
-                    d += " " + ", ".join(formulas)
-                if dxf:
-                    d += " [" + ", ".join(f"{k[4:]}={v}" for k, v in list(dxf.items())[:3]) + "]"
-                descs.append(d)
-            sig = json.dumps([el.get("pivot"), rules], sort_keys=True, default=str)
-            if sq in s.cond_formats:   # several blocks with same range: combine
+            if sq in s.cond_formats:   # several blocks with the same range: combine
                 prev = s.cond_formats[sq]
-                for rule in el:
+                for rule in list(el):
                     prev.elem.append(rule)
-                prev.sig += sig
-                prev.desc += "; " + "; ".join(descs)
+                prev.sig, prev.desc = cf_signature(prev.elem, wb)
             else:
-                s.cond_formats[sq] = RuleSet(sq, sig, "; ".join(descs), el, wb)
+                sig, desc = cf_signature(el, wb)
+                s.cond_formats[sq] = RuleSet(sq, sig, desc, el, wb)
         elif ln == "dataValidations":
             s.dv_attrs = {k: v for k, v in el.attrib.items() if k != "count"}
             for dv in el:
                 if local(dv.tag) != "dataValidation":
                     continue
                 sq = dv.get("sqref", "")
-                attrs = {k: v for k, v in dv.attrib.items() if k != "sqref"}
-                forms = {local(ch.tag): ch.text or "" for ch in dv}
-                sig = json.dumps([sorted(attrs.items()), sorted(forms.items())])
-                desc = f"{attrs.get('type', 'any')} {attrs.get('operator', '')} " + \
-                    " ".join(f"{k}={v}" for k, v in sorted(forms.items()))
-                s.validations[sq] = RuleSet(sq, sig, desc.strip(), dv, wb)
+                sig, desc = dv_signature(dv)
+                s.validations[sq] = RuleSet(sq, sig, desc, dv, wb)
     skel = splice_children(s.raw, {k: [] for k in SHEET_MODELLED + SHEET_VOLATILE}, WORKSHEET_ORDER)
     s.skeleton = sha1(skel + (s.rels or b""))
 
@@ -329,6 +306,38 @@ def _parse_worksheet(wb: Workbook, s: Sheet) -> None:
                         style = ch.get("name")
                 s.tables.append(TableInfo(troot.get("displayName") or troot.get("name", ""),
                                           troot.get("ref", ""), cols, style, tpart))
+
+
+def cf_signature(el: ET.Element, wb: Workbook) -> tuple[str, str]:
+    """Index-independent signature + description of a conditionalFormatting
+    block (rule priority and dxf index excluded; the dxf is resolved)."""
+    rules = []
+    descs = []
+    for rule in el:
+        if local(rule.tag) != "cfRule":
+            continue
+        attrs = {k: v for k, v in rule.attrib.items() if k not in ("priority", "dxfId")}
+        dxf = wb.styles.dxf_flat(int(rule.get("dxfId"))) if rule.get("dxfId", "").isdigit() else {}
+        kids = [canon(ch) for ch in rule]
+        rules.append((sorted(attrs.items()), sorted(dxf.items()), kids))
+        formulas = [ch.text or "" for ch in rule if local(ch.tag) == "formula"]
+        d = rule.get("type", "?")
+        if rule.get("operator"):
+            d += f" {rule.get('operator')}"
+        if formulas:
+            d += " " + ", ".join(formulas)
+        if dxf:
+            d += " [" + ", ".join(f"{k[4:]}={v}" for k, v in list(dxf.items())[:3]) + "]"
+        descs.append(d)
+    return json.dumps([el.get("pivot"), rules], sort_keys=True, default=str), "; ".join(descs)
+
+
+def dv_signature(dv: ET.Element) -> tuple[str, str]:
+    attrs = {k: v for k, v in dv.attrib.items() if k != "sqref"}
+    forms = {local(ch.tag): ch.text or "" for ch in dv}
+    sig = json.dumps([sorted(attrs.items()), sorted(forms.items())])
+    desc = f"{attrs.get('type', 'any')} {attrs.get('operator', '')} " + " ".join(f"{k}={v}" for k, v in sorted(forms.items()))
+    return sig, desc.strip()
 
 
 def _parse_cell(c: ET.Element, row: int, col: int, sst, shared, wb: Workbook) -> Cell:

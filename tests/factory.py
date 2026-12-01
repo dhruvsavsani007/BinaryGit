@@ -170,3 +170,71 @@ def read_part(xlsx: bytes, name: str) -> bytes:
 
 def load(xlsx: bytes) -> openpyxl.Workbook:
     return openpyxl.load_workbook(io.BytesIO(xlsx))
+
+
+# ---------------------------------------------------------------------------
+# Excel-like structural edits (openpyxl moves cells but does not update
+# formulas; Excel does - tests must model what users really produce)
+# ---------------------------------------------------------------------------
+
+def _excel_shift(wb, sheet: str, rmap, cmap) -> None:
+    from openpyxl.worksheet.formula import ArrayFormula
+
+    from binarygit.formats.excel import formula as fx
+    for ws in wb.worksheets:
+        for row in ws.iter_rows():
+            for c in row:
+                v = c.value
+                if isinstance(v, ArrayFormula):
+                    continue
+                if isinstance(v, str) and v.startswith("="):
+                    c.value = "=" + fx.remap_axes(v[1:], ws.title, sheet, rmap, cmap)
+    for name in list(wb.defined_names):
+        dn = wb.defined_names[name]
+        dn.attr_text = fx.remap_axes(dn.attr_text, "", sheet, rmap, cmap)
+
+    def rng(text):
+        out = [fx.remap_axes(p, "#", "#", rmap, cmap) for p in str(text).split()]
+        return " ".join(p for p in out if p != "#REF!")
+
+    ws = wb[sheet]
+    # merged cells
+    old = [str(r) for r in ws.merged_cells.ranges]
+    for r in old:
+        ws.merged_cells.remove(r)
+    for r in old:
+        new = rng(r)
+        if new:
+            ws.merge_cells(new)
+    # conditional formatting
+    from openpyxl.formatting.formatting import ConditionalFormattingList
+    cfl = ConditionalFormattingList()
+    for cf in ws.conditional_formatting:
+        new = rng(cf.sqref)
+        for rule in cf.rules:
+            rule.formula = [fx.remap_axes(f, "#", "#", rmap, cmap) for f in (rule.formula or [])]
+            if new:
+                cfl.add(new, rule)
+    ws.conditional_formatting = cfl
+    # data validations
+    for dv in ws.data_validations.dataValidation:
+        dv.sqref = rng(dv.sqref)
+        for attr in ("formula1", "formula2"):
+            v = getattr(dv, attr)
+            if v:
+                setattr(dv, attr, fx.remap_axes(v, "#", "#", rmap, cmap))
+
+
+def excel_insert_rows(wb, sheet: str, idx: int, amount: int = 1) -> None:
+    wb[sheet].insert_rows(idx, amount)
+    _excel_shift(wb, sheet, lambda r: r if r < idx else r + amount, None)
+
+
+def excel_delete_rows(wb, sheet: str, idx: int, amount: int = 1) -> None:
+    wb[sheet].delete_rows(idx, amount)
+    _excel_shift(wb, sheet, lambda r: r if r < idx else (None if r < idx + amount else r - amount), None)
+
+
+def excel_insert_cols(wb, sheet: str, idx: int, amount: int = 1) -> None:
+    wb[sheet].insert_cols(idx, amount)
+    _excel_shift(wb, sheet, None, lambda c: c if c < idx else c + amount)

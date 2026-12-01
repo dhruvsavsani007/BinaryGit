@@ -230,12 +230,25 @@ def test_delete_row_vs_modify_cell_in_that_row_conflicts():
     output(s)
 
 
-def test_conflicting_structure_changes():
-    s = merge(lambda wb: wb["Sales"].insert_rows(3), lambda wb: wb["Sales"].delete_rows(6))
+def test_insert_on_one_side_delete_on_other_merges():
+    # Excel-like edits (formulas adjusted); see test_phase2_structure.py for more
+    s = merge(lambda wb: factory.excel_insert_rows(wb, "Sales", 3),
+              lambda wb: factory.excel_delete_rows(wb, "Sales", 6))
+    assert not s.conflicts, [c.description for c in s.conflicts]
+    ws = factory.load(output(s))["Sales"]
+    assert ws.max_row == 12 and ws["A12"].value == "Total"
+
+
+def test_same_place_insertions_conflict_and_resolve_to_one_sheet():
+    def ins(text):
+        def m(wb):
+            factory.excel_insert_rows(wb, "Sales", 3)
+            wb["Sales"]["A3"] = text
+        return m
+    s = merge(ins("ours"), ins("theirs"))
     assert cats(s) == ["structure"]
     s.resolve(s.conflicts[0].id, "theirs")
-    ws = factory.load(output(s))["Sales"]
-    assert ws.max_row == 11
+    assert factory.load(output(s))["Sales"]["A3"].value == "theirs"
 
 
 def test_both_append_rows_at_end_merge_cellwise():
