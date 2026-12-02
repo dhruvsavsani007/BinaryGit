@@ -158,11 +158,16 @@ def _align(old_sigs: list, new_sigs: list) -> AxisMap:
     return m
 
 
-def align_sheets(old_cells: dict, new_cells: dict, sig_cache: dict | None = None) -> tuple[AxisMap, AxisMap]:
-    """Return (row_map, col_map) mapping old coordinates to new ones."""
+def align_sheets(old_cells: dict, new_cells: dict, sig_cache: dict | None = None,
+                 same: bool = False) -> tuple[AxisMap, AxisMap]:
+    """Return (row_map, col_map) mapping old coordinates to new ones.
+    ``same``: the caller knows both grids are identical (same sheet XML and
+    shared strings) - no alignment needed."""
     n_old_r = max((r for r, _ in old_cells), default=0)
-    n_new_r = max((r for r, _ in new_cells), default=0)
     n_old_c = max((c for _, c in old_cells), default=0)
+    if same:
+        return AxisMap.identity(n_old_r, n_old_r), AxisMap.identity(n_old_c, n_old_c)
+    n_new_r = max((r for r, _ in new_cells), default=0)
     n_new_c = max((c for _, c in new_cells), default=0)
     if n_old_r == 0 or n_new_r == 0:
         return AxisMap.identity(n_old_r, n_new_r), AxisMap.identity(n_old_c, n_new_c)

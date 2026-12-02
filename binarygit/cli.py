@@ -508,6 +508,9 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:  # noqa: BLE001
             pass
     raw = sys.argv[1:] if argv is None else argv
+    if raw[:1] == ["_openpyxl-check"]:       # internal: independent workbook read in a second process
+        from binarygit.formats.excel.validate import openpyxl_check_main
+        return openpyxl_check_main(raw[1:])
     if raw[:1] == ["_pick-folder"]:          # internal: native folder dialog (standalone builds)
         from binarygit.services.dialogs import run_dialog_script
         run_dialog_script(raw[1:])

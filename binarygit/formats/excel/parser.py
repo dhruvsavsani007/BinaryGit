@@ -18,6 +18,7 @@ from binarygit.formats.excel import formula as fx
 from binarygit.formats.excel.model import (EMPTY, Cell, DefinedName, Hyperlink, RuleSet, Sheet, TableInfo, Workbook,
                                            sha1)
 from binarygit.formats.excel.refs import col_index, parse_ref
+from binarygit.formats.excel.refs import ref as a1_ref
 from binarygit.formats.excel.styles import StyleSheet
 
 NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
@@ -252,57 +253,24 @@ def _without_sheetdata(data: bytes) -> bytes:
 
 
 def _parse_worksheet(wb: Workbook, s: Sheet) -> None:
-    """Streaming parse: each row is processed when it closes and then cleared,
-    so memory does not grow with the whole sheet tree; only "end" events are
-    requested to keep the per-element overhead low."""
+    """Everything but the cells: layout elements, rules, tables, fingerprint.
+    The cells (and row attributes) are parsed on first use (_load_cells)."""
     pkg = wb.package
     data = normalize_encoding(s.raw)
     if _DTD_RE.search(data):
         raise UnsafeArchiveError(f"XML part '{s.part}' contains a DTD/entity declaration; refusing to parse it")
     ns = _main_ns(data)
-    t_row, t_c, t_sd = ns + "row", ns + "c", ns + "sheetData"
-    tags = (ns + "v", ns + "f", ns + "is")
-    sst = wb.sst
-    shared: dict[str, tuple[str, int, int]] = {}
-    cells = s.cells
-    cur_row = 0
-    root = None
+    t_sd = ns + "sheetData"
+    rest = _without_sheetdata(data)
     try:
-        for _ev, el in ET.iterparse(io.BytesIO(data), events=("end",)):
-            if el.tag != t_row:
-                root = el
-                continue
-            a = el.attrib
-            r_attr = a.get("r")
-            cur_row = int(r_attr) if r_attr else cur_row + 1
-            row_str = str(cur_row)
-            if len(a) > (1 if r_attr else 0):
-                attrs = {k: v for k, v in a.items() if k != "r" and k != "spans"}
-                if attrs:
-                    s.rows[cur_row] = attrs
-            cur_col = 0
-            for c in el:
-                if c.tag != t_c:
-                    continue
-                ref = c.get("r")
-                if ref:
-                    letters = ref[: -len(row_str)] if ref.endswith(row_str) else ""
-                    if letters.isalpha():
-                        rr, cc = cur_row, col_index(letters)
-                    else:
-                        rr, cc = parse_ref(ref)
-                else:
-                    rr, cc = cur_row, cur_col + 1
-                cur_col = cc
-                cells[(rr, cc)] = _parse_cell(c, rr, cc, sst, shared, wb, tags)
-            el.clear()
+        root = ET.fromstring(rest)
     except ET.ParseError as exc:
         raise CorruptFileError(f"Malformed XML in part '{s.part}': {exc}") from exc
-    if root is not None:
-        for el in root:
-            if el.tag != t_sd:
-                _parse_sheet_child(el, local(el.tag), s, wb)
-    skel = splice_children(_without_sheetdata(data), {k: [] for k in SHEET_MODELLED + SHEET_VOLATILE}, WORKSHEET_ORDER)
+    for el in root:
+        if el.tag != t_sd:
+            _parse_sheet_child(el, local(el.tag), s, wb)
+    s._loader = _load_cells
+    skel = splice_children(rest, {k: [] for k in SHEET_MODELLED + SHEET_VOLATILE}, WORKSHEET_ORDER)
     s.skeleton = sha1(skel + rels_signature(s.rels))
 
     # tables
@@ -323,6 +291,98 @@ def _parse_worksheet(wb: Workbook, s: Sheet) -> None:
                         style = ch.get("name")
                 s.tables.append(TableInfo(troot.get("displayName") or troot.get("name", ""),
                                           troot.get("ref", ""), cols, style, tpart))
+
+
+_NO_REF_CELL = re.compile(rb"<(?:[\w.-]+:)?c(?=[\s>/])(?![^>]*\sr=)")
+_MISSING = object()
+
+
+def read_cell(s: Sheet, row: int, col: int):
+    """One cell straight from the sheet XML, without parsing the sheet.
+    Returns the Cell, None for an empty cell, or ``_MISSING`` when the fast
+    path does not apply (shared formula, cells without references, ...) and
+    the caller must use ``s.cells``."""
+    if s.loaded:
+        return s.cells.get((row, col))
+    data = s.raw
+    ref = a1_ref(row, col).encode()
+    m = re.search(rb'<((?:[\w.-]+:)?)c\s(?:[^>]*\s)?r="' + ref + rb'"', data)
+    if m is None:
+        if _NO_REF_CELL.search(data):
+            return _MISSING                  # cells without r="": positions need the full parse
+        return None
+    start = m.start()
+    head_end = data.find(b">", m.end())
+    if head_end < 0:
+        return _MISSING
+    if data[head_end - 1:head_end] == b"/":
+        end = head_end + 1
+    else:
+        close = b"</" + m.group(1) + b"c>"
+        end = data.find(close, head_end)
+        if end < 0:
+            return _MISSING
+        end += len(close)
+    frag = data[start:end]
+    if b'"shared"' in frag:
+        return _MISSING                      # shared formula: the text lives in another cell
+    # the fragment needs the sheet's main namespace declared to parse on its own
+    ns = _main_ns(data)
+    prefix = m.group(1)[:-1].decode() if m.group(1) else ""
+    decl = f' xmlns{":" + prefix if prefix else ""}="{ns.strip("{}")}"'.encode()
+    try:
+        el = ET.fromstring(frag.replace(b"<" + m.group(1) + b"c", b"<" + m.group(1) + b"c" + decl, 1))
+    except ET.ParseError:
+        return _MISSING
+    cell = _parse_cell(el, row, col, s.src.sst, {}, s.src, (ns + "v", ns + "f", ns + "is"))
+    return cell if cell.has_content else None
+
+
+def _load_cells(s: Sheet) -> None:
+    """Streaming parse of <sheetData>: each row is processed when it closes
+    and then cleared, so memory does not grow with the whole sheet tree; only
+    "end" events are requested to keep the per-element overhead low."""
+    wb = s.src
+    data = normalize_encoding(s.raw)
+    ns = _main_ns(data)
+    t_row, t_c = ns + "row", ns + "c"
+    tags = (ns + "v", ns + "f", ns + "is")
+    sst = wb.sst
+    shared: dict[str, tuple[str, int, int]] = {}
+    cells: dict = {}
+    rows: dict = {}
+    cur_row = 0
+    try:
+        for _ev, el in ET.iterparse(io.BytesIO(data), events=("end",)):
+            if el.tag != t_row:
+                continue
+            a = el.attrib
+            r_attr = a.get("r")
+            cur_row = int(r_attr) if r_attr else cur_row + 1
+            row_str = str(cur_row)
+            if len(a) > (1 if r_attr else 0):
+                attrs = {k: v for k, v in a.items() if k != "r" and k != "spans"}
+                if attrs:
+                    rows[cur_row] = attrs
+            cur_col = 0
+            for c in el:
+                if c.tag != t_c:
+                    continue
+                ref = c.get("r")
+                if ref:
+                    letters = ref[: -len(row_str)] if ref.endswith(row_str) else ""
+                    if letters.isalpha():
+                        rr, cc = cur_row, col_index(letters)
+                    else:
+                        rr, cc = parse_ref(ref)
+                else:
+                    rr, cc = cur_row, cur_col + 1
+                cur_col = cc
+                cells[(rr, cc)] = _parse_cell(c, rr, cc, sst, shared, wb, tags)
+            el.clear()
+    except ET.ParseError as exc:
+        raise CorruptFileError(f"Malformed XML in part '{s.part}': {exc}") from exc
+    s._cells, s._rows = cells, rows
 
 
 def _parse_sheet_child(el: ET.Element, ln: str, s: Sheet, wb: Workbook) -> None:

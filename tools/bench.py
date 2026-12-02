@@ -25,15 +25,16 @@ from binarygit.formats.excel.merge import ExcelMergeSession  # noqa: E402
 from binarygit.formats.excel.parser import load_workbook  # noqa: E402
 
 
-def synthetic(rows: int):
+def synthetic(rows: int, sheets: int = 1):
     import openpyxl
 
     def make(mod=None):
         wb = openpyxl.Workbook()
-        ws = wb.active
-        ws.title = "Big"
-        for r in range(1, rows + 1):
-            ws.append([f"row{r}", r, r * 1.5, f"=B{r}*C{r}", "text", r % 7])
+        for k in range(sheets):
+            ws = wb.active if k == 0 else wb.create_sheet()
+            ws.title = "Big" if k == 0 else f"Big{k + 1}"
+            for r in range(1, rows + 1):
+                ws.append([f"row{r}", r, r * 1.5, f"=B{r}*C{r}", "text", r % 7])
         if mod:
             mod(wb)
         b = io.BytesIO()
@@ -83,9 +84,10 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("files", nargs="*")
     ap.add_argument("--rows", type=int, default=20000)
+    ap.add_argument("--sheets", type=int, default=1, help="synthetic: number of sheets")
     ap.add_argument("--profile", action="store_true")
     a = ap.parse_args()
-    cases = [real(Path(f)) for f in a.files] or [synthetic(a.rows)]
+    cases = [real(Path(f)) for f in a.files] or [synthetic(a.rows, a.sheets)]
     for case in cases:
         if a.profile:
             pr = cProfile.Profile()

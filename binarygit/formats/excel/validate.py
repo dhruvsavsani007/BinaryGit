@@ -12,7 +12,21 @@ from binarygit.core.opc import CT_PART, Package, parse_content_types, parse_rels
 from binarygit.core.xmlutil import parse_xml
 
 
-def validate_package(data: bytes, report: ValidationReport) -> Package | None:
+def _input_parts(sess) -> dict[str, set[bytes]]:
+    """Parts of ours / theirs: an output part identical to one of them was
+    not produced by the merge (its XML was already read with the inputs)."""
+    out: dict[str, set[bytes]] = {}
+    for wb in (getattr(sess, "o", None), getattr(sess, "t", None)):
+        pkg = getattr(wb, "package", None)
+        if pkg is None:
+            continue
+        for n, blob in pkg.parts.items():
+            out.setdefault(n, set()).add(blob)
+    return out
+
+
+def validate_package(data: bytes, report: ValidationReport,
+                     skip: dict[str, set[bytes]] | None = None) -> Package | None:
     try:
         pkg = Package.from_bytes(data, "merged output")
     except BinaryGitError as exc:
@@ -21,6 +35,8 @@ def validate_package(data: bytes, report: ValidationReport) -> Package | None:
     report.checks.append("ZIP container readable, no unsafe entries")
     bad = 0
     for name, blob in pkg.parts.items():
+        if skip and blob in skip.get(name, ()):
+            continue          # byte-identical to the same part of ours or theirs
         if name.endswith((".xml", ".rels")):
             try:
                 parse_xml(blob, name)
@@ -59,11 +75,108 @@ def validate_package(data: bytes, report: ValidationReport) -> Package | None:
     return pkg
 
 
+# from this size on, the independent openpyxl read runs in a second process
+# while BinaryGit does its own checks
+PARALLEL_READ_BYTES = 2_000_000
+
+
+def openpyxl_read(data: bytes, sheets: set[str] | None = None) -> int:
+    """Open the workbook with openpyxl and read every cell of ``sheets``
+    (None: all sheets).  Returns the number of sheets; raises on failure."""
+    import openpyxl
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        # read-only mode streams every cell without building object models
+        # for pivot caches etc. (30x faster on large files)
+        owb = openpyxl.load_workbook(io.BytesIO(data), read_only=True, keep_links=True)
+        try:
+            for ws in owb.worksheets:
+                if sheets is not None and ws.title not in sheets:
+                    continue
+                for _row in ws.iter_rows(values_only=True):
+                    pass
+            return len(owb.sheetnames)
+        finally:
+            owb.close()
+
+
+def openpyxl_check_main(args: list[str]) -> int:
+    """Hidden ``_openpyxl-check`` subcommand: workbook on stdin, sheet names
+    (JSON list or null) as argument; prints {"sheets": n} or {"error": msg}."""
+    import json
+    import sys
+    names = json.loads(args[0]) if args else None
+    try:
+        n = openpyxl_read(sys.stdin.buffer.read(), set(names) if names is not None else None)
+        sys.stdout.write(json.dumps({"sheets": n}))
+    except ImportError:
+        sys.stdout.write(json.dumps({"missing": True}))
+    except Exception as exc:  # noqa: BLE001
+        sys.stdout.write(json.dumps({"error": str(exc)}))
+    return 0
+
+
+def _start_openpyxl_check(data: bytes, sheets: set[str] | None):
+    import json
+    import subprocess
+    import sys
+    import threading
+    cmd = ([sys.executable, "_openpyxl-check"] if getattr(sys, "frozen", False)
+           else [sys.executable, "-m", "binarygit", "_openpyxl-check"])
+    try:
+        p = subprocess.Popen(cmd + [json.dumps(sorted(sheets) if sheets is not None else None)],
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except OSError:
+        return None
+
+    def feed():
+        try:
+            p.stdin.write(data)
+            p.stdin.close()
+        except OSError:
+            pass
+    threading.Thread(target=feed, daemon=True).start()
+    return p
+
+
+def _finish_openpyxl_check(p, data: bytes, sheets: set[str] | None, report: ValidationReport) -> None:
+    import json
+    res = None
+    if p is not None:
+        try:
+            out, _ = p.communicate(timeout=600)
+            res = json.loads(out or b"null")
+        except Exception:  # noqa: BLE001 - fall back to reading in this process
+            p.kill()
+            res = None
+    if not isinstance(res, dict):
+        try:
+            res = {"sheets": openpyxl_read(data, sheets)}
+        except ImportError:
+            res = {"missing": True}
+        except Exception as exc:  # noqa: BLE001
+            res = {"error": str(exc)}
+    if res.get("missing"):
+        report.warnings.append("openpyxl not installed: independent read check skipped")
+    elif "error" in res:
+        report.errors.append(f"openpyxl failed to open the merged workbook: {res['error']}")
+    else:
+        what = "every sheet" if sheets is None else f"{len(sheets)} changed sheet(s)"
+        report.checks.append(f"Read by openpyxl (independent reader, {res['sheets']} sheets; {what} read completely)")
+
+
 def validate_output(data: bytes, sess) -> ValidationReport:
     from binarygit.formats.excel.parser import load_workbook
     report = ValidationReport(ok=False)
-    pkg = validate_package(data, report)
+    # sheets written back byte for byte from ours need no second reading
+    check_sheets = None
+    if sess is not None and getattr(sess, "whole_file_choice", None) is None and getattr(sess, "sheets", None):
+        check_sheets = {o.name for o in sess.sheets.values() if not o.removed and not o.untouched}
+    reader = _start_openpyxl_check(data, check_sheets) if len(data) >= PARALLEL_READ_BYTES else None
+    pkg = validate_package(data, report, skip=_input_parts(sess))
     if pkg is None:
+        if reader is not None:
+            reader.kill()
         return report
     try:
         wb = load_workbook(data, "merged")
@@ -84,8 +197,8 @@ def validate_output(data: bytes, sess) -> ValidationReport:
                 if out.kind != "worksheet":
                     continue
                 if out.ours_sheet is not None and got.raw == out.ours_sheet.raw and out.template is out.ours_sheet \
-                        and not (sess.renames or getattr(sess, "space", None)) and out.untouched:
-                    continue      # byte-identical to ours' sheet: nothing to compare
+                        and out.untouched:
+                    continue      # untouched and byte-identical to ours' sheet: nothing to compare
                 for k, cell in out.cells.items():
                     g = got.cells.get(k)
                     want_f = sess.to_output(cell.formula, (cell.origin or "o"), out.key) \
@@ -125,26 +238,8 @@ def validate_output(data: bytes, sess) -> ValidationReport:
                              ", ".join(f"{k}={v}" for k, v in sorted(wb.features.items())) if wb.features else
                              "Workbook features preserved (none present)")
 
-    # independent check with openpyxl
-    try:
-        import openpyxl
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            # read-only mode streams every cell of every sheet without building
-            # object models for pivot caches etc. (30x faster on large files)
-            owb = openpyxl.load_workbook(io.BytesIO(data), read_only=True, keep_links=True)
-            n_cells = 0
-            try:
-                for ws in owb.worksheets:
-                    for row in ws.iter_rows(values_only=True):
-                        n_cells += len(row)
-            finally:
-                owb.close()
-        report.checks.append(f"Read completely by openpyxl (independent reader, {len(owb.sheetnames)} sheets)")
-    except ImportError:
-        report.warnings.append("openpyxl not installed: independent read check skipped")
-    except Exception as exc:  # noqa: BLE001
-        report.errors.append(f"openpyxl failed to open the merged workbook: {exc}")
+    # independent check with openpyxl (started above for large files)
+    _finish_openpyxl_check(reader, data, check_sheets, report)
 
     # independent check with a real spreadsheet application (LibreOffice)
     opts = getattr(sess, "opts", None) or {}

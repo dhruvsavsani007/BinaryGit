@@ -397,7 +397,7 @@ All of them share one idea: align, then diff3.
 | Cached values | Formula results are not recalculated | `fullCalcOnLoad` makes Excel recalculate on open |
 | .xls / .xlsb | No safe binary writer | Value-only diff; merge refused (conflict) |
 | Encrypted workbooks | Need the password | Clear error, no processing |
-| Performance | Pure Python | About 6 s to merge (parse, merge, write, validate) a 120,000-cell sheet with row insertions; real 120k–330k-cell workbooks take 5–11 s. Word documents with ~400,000 XML elements merge in about 3 s |
+| Performance | Pure Python; work is skipped rather than parallelised | Sheet cells are parsed only when needed, so sheets identical in every version cost almost nothing: a 4-sheet, 960,000-cell workbook with one sheet changed merges and validates in about 19 s (69 s before), most of it parsing the changed sheet three times. The independent openpyxl read runs in a second process and only reads changed sheets. Cell history parses only the followed sheet, skips versions where it is unchanged, reads single cells straight from the XML and keeps row/column alignments in `.git/binarygit/cache` (30 commits of a 160,000-cell workbook: 38 s before, 6 s first run, 1.6 s afterwards). Word documents with ~400,000 XML elements merge in about 3 s |
 
 ## 7. Implementation roadmap (status)
 
@@ -412,7 +412,7 @@ All of them share one idea: align, then diff3.
 | 7 | Git diff/merge drivers + installer | Done |
 | 8 | Tests (unit + real Git repositories), docs, packaging, demo repositories | Done |
 | 9 | Word, PowerPoint, JSON, XML, SQLite, Parquet plugins; cell history; installers and standalone builds | Done |
-| Next | Per-sheet parallelism; Parquet writer | Planned |
+| Next | Parquet writer. Parsing sheets in worker processes was measured and rejected: rebuilding the parsed cells in the main process costs half as much as parsing them, so three versions of one sheet would gain under 10% | Planned |
 
 ## 8. Writing a plugin
 

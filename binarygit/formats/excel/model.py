@@ -15,6 +15,7 @@ Design notes
 from __future__ import annotations
 
 import hashlib
+import threading
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from types import MappingProxyType
@@ -24,6 +25,8 @@ from binarygit.core.opc import Package
 from binarygit.formats.excel.refs import ref as a1
 from binarygit.formats.excel.styles import StyleSheet
 
+
+_LOAD_LOCK = threading.RLock()
 
 # one shared, read-only empty mapping instead of two empty dicts per cell
 EMPTY: Mapping = MappingProxyType({})
@@ -151,12 +154,10 @@ class Sheet:
     part: str | None
     kind: str = "worksheet"     # worksheet | chartsheet | dialogsheet | macrosheet
     state: str = "visible"
-    cells: dict[tuple[int, int], Cell] = field(default_factory=dict)
     merged: set[str] = field(default_factory=set)
     cond_formats: dict[str, RuleSet] = field(default_factory=dict)
     validations: dict[str, RuleSet] = field(default_factory=dict)
     dv_attrs: dict = field(default_factory=dict)
-    rows: dict[int, dict] = field(default_factory=dict)     # row attrs (ht, hidden, s, ...)
     cols: dict[int, dict] = field(default_factory=dict)     # per-column attrs
     protection: dict | None = None
     tables: list[TableInfo] = field(default_factory=list)
@@ -166,6 +167,46 @@ class Sheet:
     skeleton: str = ""          # hash of the sheet XML minus modelled elements
     rels: bytes | None = None
     src: Any = None
+    # cells and row attributes are parsed on first use (see parser._load_cells):
+    # sheets that are identical in every version are then never parsed
+    _cells: dict | None = field(default=None, repr=False, compare=False)
+    _rows: dict | None = field(default=None, repr=False, compare=False)
+    _loader: Any = field(default=None, repr=False, compare=False)
+
+    def _ensure(self) -> None:
+        if self._cells is None:
+            with _LOAD_LOCK:
+                if self._cells is None:
+                    if self._loader is not None:
+                        self._loader(self)
+                    if self._cells is None:
+                        self._cells, self._rows = {}, {}
+
+    @property
+    def cells(self) -> dict[tuple[int, int], Cell]:
+        self._ensure()
+        return self._cells
+
+    @cells.setter
+    def cells(self, value: dict) -> None:
+        self._cells = value
+        if self._rows is None:
+            self._rows = {}
+
+    @property
+    def rows(self) -> dict[int, dict]:
+        """Row attributes (ht, hidden, s, ...)."""
+        self._ensure()
+        return self._rows
+
+    @rows.setter
+    def rows(self, value: dict) -> None:
+        self._ensure()
+        self._rows = value
+
+    @property
+    def loaded(self) -> bool:
+        return self._cells is not None
 
     @property
     def max_row(self) -> int:

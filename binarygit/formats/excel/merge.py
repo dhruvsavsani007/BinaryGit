@@ -62,12 +62,10 @@ class OutSheet:
     template: Sheet                  # whose XML skeleton (and rels) is used
     ours_sheet: Sheet | None         # matching sheet in ours (part path / rId reuse)
     kind: str = "worksheet"
-    cells: dict[tuple[int, int], Cell] = field(default_factory=dict)
     merged: set[str] = field(default_factory=set)
     cond: dict[str, RuleSet] = field(default_factory=dict)
     dv: dict[str, RuleSet] = field(default_factory=dict)
     dv_attrs: dict = field(default_factory=dict)
-    rows: dict[int, tuple[dict, Workbook]] = field(default_factory=dict)
     cols: dict[int, tuple[dict, Workbook]] = field(default_factory=dict)
     protection: dict | None = None
     hyperlinks: dict[str, Hyperlink] = field(default_factory=dict)
@@ -75,16 +73,49 @@ class OutSheet:
     removed: bool = False
     name_origin: str = "o"
     untouched: bool = False          # identical in base/ours/theirs: written back byte-for-byte
+    _cells: dict | None = field(default=None, repr=False)
+    _rows: dict | None = field(default=None, repr=False)
+    _lazy: Sheet | None = field(default=None, repr=False)   # untouched: cells come from this sheet on demand
+
+    def _ensure(self) -> None:
+        if self._cells is None:
+            s, self._lazy = self._lazy, None
+            self._cells = dict(s.cells) if s is not None else {}
+            self._rows = {k: (v, s.src) for k, v in s.rows.items()} if s is not None else {}
+
+    @property
+    def cells(self) -> dict[tuple[int, int], Cell]:
+        self._ensure()
+        return self._cells
+
+    @cells.setter
+    def cells(self, value: dict) -> None:
+        self._ensure()
+        self._cells = value
+
+    @property
+    def rows(self) -> dict[int, tuple[dict, Workbook]]:
+        self._ensure()
+        return self._rows
+
+    @rows.setter
+    def rows(self, value: dict) -> None:
+        self._ensure()
+        self._rows = value
 
     def assign_from(self, s: Sheet, origin: str, share: bool = False) -> None:
         """Replace all content with a whole sheet from one side.  ``share``
-        reuses ours' parsed cells without copying (untouched sheets)."""
+        reuses ours' cells without copying, and only when they are needed
+        (untouched sheets are usually never parsed)."""
         self.template = s
         self.kind = s.kind
         self.untouched = share
         if share:
-            self.cells = dict(s.cells)
+            self._cells = self._rows = None
+            self._lazy = s
         else:
+            self._lazy = None
+            self._cells, self._rows = {}, {}
             self.cells = {}
             for k, c in s.cells.items():
                 cc = c.clone()
@@ -94,7 +125,8 @@ class OutSheet:
         self.cond = dict(s.cond_formats)
         self.dv = dict(s.validations)
         self.dv_attrs = dict(s.dv_attrs)
-        self.rows = {k: (v, s.src) for k, v in s.rows.items()}
+        if not share:
+            self.rows = {k: (v, s.src) for k, v in s.rows.items()}
         self.cols = {k: (v, s.src) for k, v in s.cols.items()}
         self.protection = s.protection
         self.hyperlinks = dict(s.hyperlinks)
@@ -306,8 +338,13 @@ class ExcelMergeSession(MergeSession):
         aligned: dict[str, tuple] = {}
         for key, bs, os_, ts in triples:
             if bs is not None and os_ is not None and ts is not None and bs.kind == "worksheet":
-                rm_o, cm_o = align_sheets(bs.cells, os_.cells, self._sig_cache)
-                rm_t, cm_t = align_sheets(bs.cells, ts.cells, self._sig_cache)
+                same_o, same_t = self._same_grid(bs, os_, "o"), self._same_grid(bs, ts, "t")
+                if same_o and same_t:          # no structure change on either side: nothing to align (or parse)
+                    aligned[key] = (AxisMap.identity(0), AxisMap.identity(0), AxisMap.identity(0),
+                                    AxisMap.identity(0), False)
+                    continue
+                rm_o, cm_o = align_sheets(bs.cells, os_.cells, self._sig_cache, same=same_o)
+                rm_t, cm_t = align_sheets(bs.cells, ts.cells, self._sig_cache, same=same_t)
                 so = not (rm_o.is_identity and cm_o.is_identity)
                 st = not (rm_t.is_identity and cm_t.is_identity)
                 conflict = False
@@ -437,6 +474,17 @@ class ExcelMergeSession(MergeSession):
                               base=bs.state, ours=os_.state, theirs=ts.state)
             c.apply = lambda ch, mv, out=out, o=os_.state, t=ts.state: setattr(out, "state", o if ch == "ours" else t)
 
+    def _same_grid(self, bs: Sheet, s: Sheet, side: str) -> bool:
+        """Same cells as base for certain: identical sheet XML and shared strings."""
+        if bs.raw != s.raw:
+            return False
+        key = "sst_" + side
+        if key not in self._noop_cache:
+            wb = self.o if side == "o" else self.t
+            self._noop_cache[key] = ((self.b.package.get(self.b.sst_part) if self.b.sst_part else None)
+                                     == (wb.package.get(wb.sst_part) if wb.sst_part else None))
+        return self._noop_cache[key]
+
     def _identical(self, bs: Sheet, os_: Sheet, ts: Sheet) -> bool:
         """Byte-identical in all three versions (same sheet XML, relationships,
         name, visibility, and the shared strings / styles it refers to)."""
@@ -455,10 +503,16 @@ class ExcelMergeSession(MergeSession):
         # its formulas may still point at sheets whose rows/columns moved or that
         # were renamed - then they must be rewritten, so the sheet is not untouched
         if "moved" not in self._noop_cache:
-            renamed = any(self.side_name(side, k) not in (None, s.name)
-                          for k, s in self.side_sheet["b"].items() for side in ("o", "t"))
-            self._noop_cache["moved"] = bool(self.space) or renamed
-        if self._noop_cache["moved"] and any(c.formula is not None for c in os_.cells.values()):
+            # names (in any version) of sheets whose rows/columns moved or that were renamed
+            names: set[str] = set()
+            for k, s in self.side_sheet["b"].items():
+                sides = {side: self.side_name(side, k) for side in ("o", "t")}
+                if k in self.space or any(n not in (None, s.name) for n in sides.values()):
+                    names |= {s.name} | {n for n in sides.values() if n}
+            self._noop_cache["moved"] = names
+        moved = self._noop_cache["moved"]
+        if moved and _raw_may_point_at(os_.raw, moved) and any(
+                _may_point_at(c.formula, moved) for c in os_.cells.values() if c.formula is not None):
             return False
         return True
 
@@ -1592,6 +1646,31 @@ class ExcelMergeSession(MergeSession):
                        if k in self.sheets]
         d["features"] = {"ours": self.o.features, "theirs": self.t.features}
         return d
+
+
+_3D_REF = re.compile(r"[\w.']:[\w.' ]+!")
+
+
+def _raw_may_point_at(raw: bytes, names: set[str]) -> bool:
+    """Byte-level pre-check on the sheet XML: no '!' means no reference to
+    another sheet; otherwise look for the names (names with characters XML
+    escapes are assumed present)."""
+    if b"!" not in raw:
+        return False
+    low = raw.lower()
+    return any(any(ch in n for ch in "&<>\"'") or n.lower().encode("utf-8") in low for n in names)
+
+
+def _may_point_at(formula: str, names: set[str]) -> bool:
+    """Could the formula reference one of these sheets?  Conservative: an
+    unqualified formula only refers to its own sheet; a qualified one is
+    checked by name (3-D references always count)."""
+    if "!" not in formula:
+        return False
+    if _3D_REF.search(formula):
+        return True
+    low = formula.lower()
+    return any(n.lower() in low for n in names)
 
 
 def _remap_range(rng: str, maps: tuple[AxisMap, AxisMap]) -> str | None:

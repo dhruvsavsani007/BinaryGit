@@ -11,14 +11,17 @@ because rows were inserted above are not reported.
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections import OrderedDict
+from pathlib import Path
 from typing import Any
 
 from binarygit.core.errors import BinaryGitError
 from binarygit.formats.excel import formula as fx
-from binarygit.formats.excel.align import align_sheets
+from binarygit.formats.excel.align import AxisMap, align_sheets
 from binarygit.formats.excel.model import Cell, Sheet, Workbook
-from binarygit.formats.excel.parser import load_workbook
+from binarygit.formats.excel.parser import _MISSING, load_workbook, read_cell
 from binarygit.formats.excel.refs import parse_ref, ref as a1
 from binarygit.git.repo import INDEX, WORKTREE, GitRepo
 
@@ -54,6 +57,92 @@ def _show(cell: Cell | None) -> dict:
         return {"value": None, "formula": None, "type": "empty"}
     return {"value": cell.value if not isinstance(cell.value, (bytes, bytearray)) else str(cell.value),
             "formula": ("=" + cell.formula) if cell.formula is not None else None, "type": cell.vtype}
+
+
+def _sst(wb: Workbook) -> bytes | None:
+    return wb.package.get(wb.sst_part) if wb.sst_part else None
+
+
+def _same_sheet(a: Sheet, b: Sheet) -> bool:
+    """Byte-identical sheet XML and shared strings: every cell is the same and
+    in the same place, so the older version need not be parsed at all."""
+    return a.raw == b.raw and _sst(a.src) == _sst(b.src)
+
+
+def _cell_at(sh: Sheet, r: int, c: int) -> Cell | None:
+    """One cell without parsing the whole sheet when possible."""
+    got = read_cell(sh, r, c)
+    return sh.cells.get((r, c)) if got is _MISSING else got
+
+
+# ---- alignment cache (kept between runs in .git/binarygit/cache) -------------
+CACHE_FILE = "cellhistory-align.json"
+CACHE_MAX = 5000
+
+
+def _sheet_key(sh: Sheet) -> str:
+    h = hashlib.sha1(sh.raw)
+    h.update(b"|")
+    h.update(_sst(sh.src) or b"")
+    return h.hexdigest()
+
+
+def _pack(m: AxisMap) -> list:
+    return [m.n_old, m.n_new, m.inserted, m.deleted]
+
+
+def _unpack(v: list) -> AxisMap:
+    n_old, n_new, ins, dele = v
+    if not ins and not dele:
+        return AxisMap.identity(n_old, n_new)
+    ins_s, del_s = set(ins), set(dele)
+    fwd: dict[int, int | None] = {}
+    j = 1
+    for i in range(1, n_old + 1):
+        while j in ins_s:
+            j += 1
+        if i in del_s:
+            fwd[i] = None
+        else:
+            fwd[i] = j
+            j += 1
+    return AxisMap(n_old, n_new, fwd=fwd, inserted=list(ins), deleted=list(dele))
+
+
+class _AlignCache:
+    def __init__(self, repo: GitRepo):
+        self.path = Path(repo.git_dir) / "binarygit" / "cache" / CACHE_FILE
+        try:
+            self.data: dict = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            self.data = {}
+        self.dirty = False
+
+    def maps(self, old: Sheet, new: Sheet) -> tuple[AxisMap, AxisMap]:
+        key = _sheet_key(old) + ":" + _sheet_key(new)
+        hit = self.data.get(key)
+        if hit is not None:
+            try:
+                return _unpack(hit[0]), _unpack(hit[1])
+            except (TypeError, ValueError):
+                pass
+        rmap, cmap = align_sheets(old.cells, new.cells)
+        self.data[key] = [_pack(rmap), _pack(cmap)]
+        self.dirty = True
+        return rmap, cmap
+
+    def save(self) -> None:
+        if not self.dirty:
+            return
+        if len(self.data) > CACHE_MAX:
+            self.data = dict(list(self.data.items())[-CACHE_MAX:])
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self.data), encoding="utf-8")
+            tmp.replace(self.path)
+        except OSError:
+            pass                       # a cache that cannot be written is not an error
 
 
 def _find_sheet(wb: Workbook, sheet_id: str | None, name: str) -> Sheet | None:
@@ -104,8 +193,16 @@ def cell_history(repo: GitRepo, path: str, sheet: str, ref: str, start: str = WO
     sh = wb.sheet(sheet)
     if sh is None:
         raise BinaryGitError(f"sheet {sheet!r} does not exist in {versions[0]['label']}")
+    cache = _AlignCache(repo)
+    try:
+        return _walk(versions, wb_of, sh, r, c, more, cache, path, sheet, ref, start, limit)
+    finally:
+        cache.save()
+
+
+def _walk(versions, wb_of, sh, r, c, more, cache, path, sheet, ref, start, limit) -> dict:
     entries: list[dict] = []
-    cur_cell = sh.cells.get((r, c))
+    cur_cell = _cell_at(sh, r, c)
     reached_start = False
     for i, v in enumerate(versions):
         older = versions[i + 1] if i + 1 < len(versions) else None
@@ -125,7 +222,14 @@ def cell_history(repo: GitRepo, path: str, sheet: str, ref: str, start: str = WO
             entries.append(here)
             reached_start = True
             break
-        rmap, cmap = align_sheets(osh.cells, sh.cells)
+        if _same_sheet(osh, sh) and older["path"] == v["path"]:
+            if osh.name != sh.name:
+                here["kind"] = "moved"
+                here["moved_from"] = f"{osh.name}!{a1(r, c)}"
+                entries.append(here)
+            sh = osh                  # same cell, same place: nothing to parse
+            continue
+        rmap, cmap = cache.maps(osh, sh)
         orow, ocol = rmap.inverse_map(r), cmap.inverse_map(c)
         if orow is None or ocol is None:
             here["kind"] = "created" if _content(cur_cell) is not None else "empty"
@@ -133,7 +237,7 @@ def cell_history(repo: GitRepo, path: str, sheet: str, ref: str, start: str = WO
             entries.append(here)
             reached_start = True
             break
-        old_cell = osh.cells.get((orow, ocol))
+        old_cell = _cell_at(osh, orow, ocol)
         moved = (orow, ocol) != (r, c) or osh.name != sh.name or older["path"] != v["path"]
         if _content(old_cell) != _content(cur_cell):
             here["kind"] = "changed" if _content(old_cell) is not None and _content(cur_cell) is not None else (
