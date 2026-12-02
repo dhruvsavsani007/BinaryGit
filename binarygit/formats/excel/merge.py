@@ -1265,7 +1265,17 @@ class ExcelMergeSession(MergeSession):
             return False
         w = self._three(sig["b"], sig["o"], sig["t"])
         if w == "conflict":
-            return False
+            from binarygit.formats.excel.tables import merge_table_xml
+            try:
+                new = merge_table_xml(moved("b"), moved("o"), moved("t"), p)
+            except Exception:  # noqa: BLE001 - unusual table XML: the part-level merge reports it
+                new = None
+            if new is None:
+                return False
+            self.parts[p] = new
+            self.part_origin[p] = "o"
+            self.note("t", f"Table part {p}: changes from both branches combined (columns, ranges, settings)")
+            return True
         winner = "t" if w == "t" else "o"
         new = moved(winner)
         if new != data["o"]:
