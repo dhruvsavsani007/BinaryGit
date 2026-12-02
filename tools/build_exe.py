@@ -39,6 +39,7 @@ def main() -> int:
     PyInstaller.__main__.run([
         str(ROOT / "binarygit" / "__main__.py"),
         "--name", "binarygit", "--onedir", "--console", "--noconfirm", "--clean",
+        "--icon", str(ROOT / "packaging" / "binarygit.ico"),
         "--distpath", str(dist), "--workpath", str(build), "--specpath", str(build),
         "--add-data", f"{static}{os.pathsep}binarygit/server/static",
         "--collect-submodules", "uvicorn",

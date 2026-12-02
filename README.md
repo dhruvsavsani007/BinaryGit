@@ -31,9 +31,18 @@ are summarised under [Supported formats](#supported-formats)):
 
 ## Installation
 
+**Windows installer:** download `binarygit-<version>-setup.exe` from the
+releases page and run it. It installs for your user only, so no administrator
+rights are needed. It adds a *BinaryGit* Start-menu entry (opens the GUI) and,
+optionally, adds `binarygit` to PATH and sets up Git for all your repositories.
+Uninstall it from *Settings → Apps*.
+
 **Standalone (no Python needed):** download `binarygit-<version>-<os>.zip` from
 the releases page, unzip it anywhere and put the `binarygit` folder on your
 PATH. Parquet files are compared as whole files in this build.
+
+**With Python 3.12+** (once published on PyPI): `pipx install binarygit`, or
+`pipx install "binarygit[legacy,parquet]"` for .xls/.xlsb and Parquet support.
 
 **Per-user install from a checkout** (creates a private environment, adds a
 `binarygit` command; no administrator rights):
@@ -156,6 +165,8 @@ New formats are plugins (`binarygit.plugins` entry point). See
   rules files, settings, troubleshooting.
 - [Architecture](docs/ARCHITECTURE.md): design decisions, data model, merge
   algorithm, limitations, roadmap.
+- [Releasing](docs/RELEASING.md): building the installer, code signing,
+  publishing to PyPI.
 - [examples/](examples/): `.gitattributes` and Git config samples, demo
   repository generator.
 
@@ -171,4 +182,5 @@ python tools/corpus_sqlite.py [--strict] <folder-of-databases>
 python tools/ui_check.py      # browser checks of the GUI (Playwright)
 cd frontend && npm run dev    # GUI dev server (proxies /api to binarygit serve on :8765)
 pip install pyinstaller && python tools/build_exe.py   # standalone build in dist/
+python tools/build_installer.py                        # Windows installer (needs Inno Setup 6)
 ```

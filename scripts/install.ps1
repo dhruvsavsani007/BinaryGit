@@ -12,7 +12,7 @@
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -ConfigureGit
 .EXAMPLE
-  powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -Source dist\binarygit-0.2.0-py3-none-any.whl
+  powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -Source dist\binarygit-0.3.0-py3-none-any.whl
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -Uninstall
 #>

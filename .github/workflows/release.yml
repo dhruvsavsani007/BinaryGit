@@ -1,8 +1,14 @@
 name: release
 
-# Builds the Python wheel and standalone executables.  Runs on version tags
-# (v1.2.3) - publishing a GitHub release with the files - and on demand
-# (Actions tab > release > Run workflow), which only uploads build artifacts.
+# Builds the Python wheel/sdist, standalone executables and the Windows
+# installer.  On version tags (v1.2.3) it publishes a GitHub release with the
+# files and - when enabled - the package on PyPI.  On demand (Actions tab >
+# release > Run workflow) it only uploads build artifacts.
+#
+# Optional configuration (Settings > Secrets and variables > Actions):
+#   secret   WINDOWS_CERT_PFX_BASE64   code-signing certificate (.pfx), base64-encoded
+#   secret   WINDOWS_CERT_PASSWORD     its password
+#   variable PUBLISH_PYPI = true       publish to PyPI (trusted publishing, see docs/RELEASING.md)
 on:
   push:
     tags: ["v*"]
@@ -42,13 +48,22 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python -m pip install build
+      - run: python -m pip install build twine
       - run: python -m build
-      - run: |
+      - name: Check the package (metadata, README rendering on PyPI)
+        run: python -m twine check --strict dist/*
+      - name: Install and run the wheel
+        run: |
           python -m venv /tmp/check
           /tmp/check/bin/pip install dist/*.whl
           /tmp/check/bin/binarygit --version
           /tmp/check/bin/binarygit check
+          test -f "$(/tmp/check/bin/python -c 'import binarygit, pathlib; print(pathlib.Path(binarygit.__file__).parent / "server/static/index.html")')"
+      - name: Tag matches the package version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          v="$(/tmp/check/bin/binarygit --version | awk '{print $2}')"
+          [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME but package version $v"; exit 1; }
       - uses: actions/upload-artifact@v4
         with:
           name: wheel
@@ -59,7 +74,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
+        os: [macos-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -77,9 +92,84 @@ jobs:
           name: binarygit-${{ matrix.os }}
           path: dist/*.zip
 
+  windows:
+    # standalone build + installer; both signed when a certificate is configured
+    needs: frontend
+    runs-on: windows-latest
+    env:
+      CERT_B64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+      CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: static
+          path: binarygit/server/static
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install . pyinstaller
+      - run: python tools/build_exe.py
+      - name: Prepare code signing
+        id: cert
+        shell: pwsh
+        run: |
+          if (-not $env:CERT_B64) { "No signing certificate configured: building unsigned"; "enabled=false" >> $env:GITHUB_OUTPUT; exit 0 }
+          $pfx = Join-Path $env:RUNNER_TEMP "cert.pfx"
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CERT_B64))
+          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          "pfx=$pfx" >> $env:GITHUB_OUTPUT
+          "signtool=$($signtool.FullName)" >> $env:GITHUB_OUTPUT
+          "enabled=true" >> $env:GITHUB_OUTPUT
+      - name: Sign binarygit.exe
+        if: steps.cert.outputs.enabled == 'true'
+        shell: pwsh
+        run: |
+          & "${{ steps.cert.outputs.signtool }}" sign /f "${{ steps.cert.outputs.pfx }}" /p "$env:CERT_PASSWORD" /fd sha256 /tr http://timestamp.digicert.com /td sha256 dist\binarygit\binarygit.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # the zip must hold the signed executable
+          Remove-Item dist\*.zip
+          python -c "import shutil, binarygit; shutil.make_archive(f'dist/binarygit-{binarygit.__version__}-windows-x64', 'zip', 'dist', 'binarygit')"
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress -y
+      - name: Build the installer
+        run: python tools/build_installer.py
+      - name: Sign the installer
+        if: steps.cert.outputs.enabled == 'true'
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem dist\binarygit-*-setup.exe | Select-Object -First 1
+          & "${{ steps.cert.outputs.signtool }}" sign /f "${{ steps.cert.outputs.pfx }}" /p "$env:CERT_PASSWORD" /fd sha256 /tr http://timestamp.digicert.com /td sha256 $setup.FullName
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Remove the certificate
+        if: always() && steps.cert.outputs.enabled == 'true'
+        shell: pwsh
+        run: Remove-Item -Force "${{ steps.cert.outputs.pfx }}" -ErrorAction SilentlyContinue
+      - name: Smoke test the installer (silent install, run, uninstall)
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem dist\binarygit-*-setup.exe | Select-Object -First 1
+          $dir = Join-Path $env:RUNNER_TEMP "bg-install"
+          Start-Process $setup.FullName -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/CURRENTUSER", "/DIR=$dir", "/TASKS=addtopath" -Wait
+          & "$dir\binarygit.exe" --version
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $path = (Get-ItemProperty HKCU:\Environment).Path
+          if ($path -notlike "*$dir*") { throw "installer did not add $dir to PATH" }
+          Start-Process "$dir\unins000.exe" -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES" -Wait
+          Start-Sleep -Seconds 3
+          if (Test-Path "$dir\binarygit.exe") { throw "uninstaller left binarygit.exe behind" }
+          $path = (Get-ItemProperty HKCU:\Environment).Path
+          if ($path -like "*$dir*") { throw "uninstaller left $dir on PATH" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binarygit-windows
+          path: |
+            dist/*.zip
+            dist/*-setup.exe
+
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [wheel, executable]
+    needs: [wheel, executable, windows]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -90,4 +180,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --generate-notes \
-            out/wheel/* out/binarygit-*/*.zip
+            out/wheel/* out/binarygit-*/*.zip out/binarygit-windows/*-setup.exe
+
+  pypi:
+    # trusted publishing: no token is stored; PyPI trusts this workflow (see docs/RELEASING.md)
+    if: startsWith(github.ref, 'refs/tags/v') && vars.PUBLISH_PYPI == 'true'
+    needs: [wheel, publish]
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: wheel
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@release/v1
