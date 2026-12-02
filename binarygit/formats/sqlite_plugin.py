@@ -350,10 +350,39 @@ class SqliteMergeSession(MergeSession):
         self.conflicts.append(c)
 
     # ---- output -------------------------------------------------------------
+    def _ordered(self) -> tuple[list[Op], list[Op]]:
+        """(schema + row operations, trigger operations).  Triggers go last so
+        they never fire while theirs' row changes are replayed - their effects
+        are already part of theirs' rows."""
+        main = [o for o in self.ops if o.active and o.kind == "object" and o.extra[0] != "trigger"]
+        main += [o for o in self.ops if o.active and o.kind != "object"]
+        return main, [o for o in self.ops if o.active and o.kind == "object" and o.extra[0] == "trigger"]
+
+    @staticmethod
+    def _drop_triggers(con: sqlite3.Connection) -> dict[str, str]:
+        trig = dict(con.execute("SELECT name, sql FROM sqlite_master WHERE type = 'trigger'").fetchall())
+        for name in trig:
+            con.execute(f"DROP TRIGGER {q(name)}")
+        return trig
+
     def _apply(self, con: sqlite3.Connection) -> None:
-        for op in self.ops:
-            if op.active:
-                self._apply_one(con, op)
+        main, triggers = self._ordered()
+        saved = self._drop_triggers(con)
+        for op in main:
+            self._apply_one(con, op)
+        replaced = {o.table for o in triggers}
+        existing = {r[0] for r in con.execute("SELECT name FROM sqlite_master")}
+        for name, sql in saved.items():
+            if name in replaced or name in existing or not sql:
+                continue
+            try:
+                con.execute(sql)
+            except sqlite3.OperationalError as exc:      # its table was removed by the merge
+                msg = f"trigger {name} was not kept: {exc}"
+                if msg not in self.warnings:
+                    self.warnings.append(msg)
+        for op in triggers:
+            self._apply_one(con, op)
 
     def _apply_one(self, con: sqlite3.Connection, op: Op) -> None:
         if op.kind == "object":
@@ -414,9 +443,9 @@ class SqliteMergeSession(MergeSession):
         try:
             con.execute("PRAGMA foreign_keys=OFF")
             con.execute("BEGIN")
-            for op in self.ops:
-                if not op.active:
-                    continue
+            self._drop_triggers(con)
+            main, triggers = self._ordered()
+            for op in main + triggers:
                 con.execute("SAVEPOINT op")
                 try:
                     self._apply_one(con, op)

@@ -100,6 +100,27 @@ def test_sqlite_wal_mode_file_keeps_its_header():
     assert s.validate(out).ok
 
 
+def test_sqlite_triggers_do_not_fire_again_during_the_merge():
+    trig = ("CREATE TABLE audit(msg TEXT);"
+            "CREATE TRIGGER t_upd AFTER UPDATE ON users BEGIN INSERT INTO audit VALUES ('upd ' || new.id); END;")
+    base = db(trig)
+    ours = db(trig, "UPDATE users SET age=31 WHERE id=1;")
+    theirs = db(trig, "UPDATE users SET age=41 WHERE id=2;")
+    s = S.merge(base, ours, theirs, "a.sqlite")
+    assert not s.conflicts
+    out = s.build_output()
+    rep = s.validate(out)
+    assert rep.ok, rep.errors
+    # one audit row from each branch - the trigger did not run a second time
+    assert sorted(rows(out, "SELECT msg FROM audit")) == [("upd 1",), ("upd 2",)]
+    assert rows(out, "SELECT name FROM sqlite_master WHERE type='trigger'") == [("t_upd",)]
+    # and it still works afterwards
+    c = sqlite3.connect(":memory:")
+    c.deserialize(out)
+    c.execute("UPDATE users SET age=1 WHERE id=3")
+    assert c.execute("SELECT count(*) FROM audit").fetchone()[0] == 3
+
+
 def test_sqlite_diff_and_textconv():
     new = db("UPDATE users SET name='Bob' WHERE id=2; DELETE FROM users WHERE id=3; INSERT INTO users VALUES (9,'z','z@x',1);")
     fd = S.diff(db(), new, "a.sqlite")

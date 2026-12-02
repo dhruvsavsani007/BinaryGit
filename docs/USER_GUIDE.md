@@ -5,8 +5,24 @@
 ```bash
 binarygit install             # this repository: .git/config + .gitattributes
 binarygit install --global    # every repository: ~/.gitconfig + global attributes file
+binarygit install --formats excel,word,powerpoint,sqlite,parquet,csv,json,xml   # or --formats all
 binarygit check               # show what is configured and which formats are supported
 ```
+
+Without `--formats`, `install` sets up Excel, Word and PowerPoint. CSV, JSON
+and XML only get the merge driver: Git's own line diff is already good for
+them, but its line-based merge is not (two branches adding a key to the same
+JSON object, or a `PackageReference` to the same `ItemGroup`, conflict in plain
+Git and merge cleanly with BinaryGit). The XML group covers project and
+resource files (`*.csproj`, `*.props`, `*.resx` …); add other XML files with
+`--pattern "*.xml"`.
+
+**Installing BinaryGit itself.** `scripts/install.ps1` (Windows) and
+`scripts/install.sh` (macOS / Linux) install into a private folder of the
+current user and put a `binarygit` command on the PATH; `-ConfigureGit` /
+`--configure-git` also runs `binarygit install --global`. The standalone zip
+from the releases page needs no Python at all; `binarygit install` run from it
+registers the executable itself as the Git driver.
 
 `install` writes the driver configuration (see `examples/gitconfig`) using the
 absolute path of the Python interpreter BinaryGit is installed in, so it also
@@ -22,6 +38,16 @@ once, because Git never reads driver commands from the repository.
 - `binarygit diff-rev book.xlsx --old main --new feature --format html -o report.html`
   produces a full structured report.
 - `binarygit diff a.xlsx b.xlsx` compares any two files on disk.
+- `git diff report.docx` prints the document's paragraphs (`[Heading 1] …`,
+  headers, footnotes, comments); `git diff deck.pptx` prints each slide's
+  shape texts and speaker notes; `git diff app.sqlite` prints the schema and
+  every table's rows sorted by primary key.
+- `binarygit cell-history book.xlsx "Budget!C7"` lists every commit that
+  changed one cell, newest first, with the value or formula before and after.
+  It follows the cell when rows or columns are inserted above it, when the
+  sheet is renamed and when the file is renamed; formulas that only shifted
+  because rows moved are not counted as changes. In the Diff Viewer, select a
+  cell and press **History of C7**.
 
 ## 3. The GUI
 
@@ -33,6 +59,7 @@ directly). It only listens on 127.0.0.1.
 | **Dashboard** | Open a repository (or pick a recent one). Shows branch, merge-in-progress banner, uncommitted and conflicted files, recent commits touching binary files. Also compares any two files you upload. |
 | **Changes** | Modified/added/deleted/renamed files with type, staged state and conflict status. Stage, unstage, restore (asks for confirmation) or open the diff. *Compare revisions* lists the files changed between any two branches, commits, `INDEX` or `WORKTREE`. |
 | **Diff Viewer** | Sheet tabs; side-by-side spreadsheet grids aligned row by row, so inserted/deleted rows line up. Colours: green = added, red = deleted, yellow = modified value, blue = formula change, purple = formatting. Filter by category, search a cell reference or value, jump to next/previous change, inspect old/new value, formula and formatting deltas, toggle formula display, export HTML/CSV/JSON/Markdown reports. Merged cells are drawn as merged; range-level changes (conditional formats, validations, tables, hyperlinks, autofilter) are outlined with dashed boxes. |
+| **Diff Viewer (documents)** | Word, PowerPoint, JSON and XML files are shown side by side as aligned paragraphs, slide texts or lines, with changed words highlighted and long unchanged stretches folded. PowerPoint slides (and Word headers, footers, footnotes) are tabs; changes that are not text (styles, images, layouts) are listed under *File*. SQLite tables and Parquet files use the spreadsheet grid. |
 | **Merge Conflicts** | Every conflicted file with conflict counts per category and how much was merged automatically. Opening a file shows each conflict as a Base / Ours / Theirs table with a three-way mini grid around the cell. Choose *ours*, *theirs*, *base* or *manual* (a value, or a formula starting with `=`), or resolve a whole category at once. *Validate* runs the full output validation; *Write resolved file* asks for confirmation, makes a backup and can also mark the file resolved (`git add`). The header says what *ours*/*theirs* mean for the running operation (merge, rebase, cherry-pick, revert; note that a rebase swaps them). **Preview merged result** shows the workbook as it will be written, coloured by origin, updating with every decision. Decisions are saved as you go (`.git/binarygit/sessions/`) and restored if you come back later or the server restarts; **Undo** reverts the last action, **Clear** un-resolves one conflict. After writing and staging, **Continue merge/rebase/cherry-pick** (or **Abort**) finishes the operation after a confirmation. |
 | **Branches** | Local (and optionally remote) branches. *Compare* lists the files that differ; *Merge…* first shows a **merge preview** — every binary file changed on both branches is merged in memory, so you see “clean” or “N conflicts” per workbook before anything changes — then merges after a confirmation; *Switch* changes branch after a confirmation. |
 | **History** | Commit history of a file (following renames). Compare any two versions, or a version with the working tree. |
@@ -115,6 +142,24 @@ binarygit merge base.xlsx mine.xlsx theirs.xlsx -o merged.xlsx --rules rules.jso
 | Same binary part (e.g. macros) changed on both sides | **Conflict** |
 | Theirs added external links / pivot caches / workbook relationships | **Conflict** (`unsupported`) |
 
+**Other formats**
+
+| Format | Merges automatically | Conflict |
+|---|---|---|
+| Word | Different paragraphs, table cells, headers/footers, footnotes or styles edited; paragraphs or images inserted at different places (image files are carried over and renamed if both branches used the same name) | Same paragraph edited differently (choose a side or type the text); a paragraph deleted on one side and edited on the other; different paragraphs inserted at the same place (*Keep both* available) |
+| PowerPoint | Different slides edited; slides added on both sides (ids renumbered); different shapes or text boxes on the same slide; a slide removed on one side and untouched on the other | Same paragraph or shape changed differently; a slide removed on one side and edited on the other (keeping it brings its speaker notes back) |
+| SQLite | Different rows, or different columns of the same row; rows added on both sides with different keys; indexes / views added | Same cell changed differently; a row added on both sides with the same key; deleted vs. changed row; a table whose definition changed on one side while its rows changed on the other; a change that would break a `UNIQUE` / `CHECK` constraint |
+| JSON | Different keys; items of arrays of objects with `id` / `key` / `name` fields; different keys added at the same place | Same value changed differently (manual JSON allowed); removed vs. changed; different items inserted at the same position (*Keep both*) |
+| XML | Different elements, attributes or texts; items with different `Include` / `id` / `name` added at the same place | Same attribute or text changed differently; removed vs. changed element |
+| Parquet | One side unchanged | Changed on both sides (choose a version) |
+
+Word, PowerPoint and XML results keep everything BinaryGit does not interpret
+(unknown elements, extensions, namespace prefixes and declarations, comments,
+the XML declaration); a part that had to be merged is rewritten with
+double-quoted attributes. Merged JSON keeps the file's indentation, key order,
+one-line arrays/objects, escaping and number spelling (`1.50` stays `1.50`). SQLite results pass `PRAGMA integrity_check` and are
+compared row by row with the merge plan before anything is written.
+
 ## 6. Team workflow
 
 **Pre-commit check.** `binarygit install --hook` adds a pre-commit hook that runs
@@ -168,4 +213,7 @@ variable):
 | `... is password-protected` | Remove the password in Excel, or resolve with `git checkout --ours/--theirs`. |
 | `.xls`/`.xlsb` always conflicts | By design (no safe binary writer). Convert to `.xlsx`, or choose a side. |
 | `unsupported` conflict | Theirs changed workbook-level structures (external links, pivot caches). Keep ours, or take theirs' whole file and re-apply your changes. |
+| Parquet files only show "Binary content changed" | Install `pyarrow` (`pip install binarygit[parquet]`, or `install.ps1 -WithParquet`). The standalone build leaves it out. |
+| A `.db` file is treated as binary | Only SQLite databases are recognised (by their header); other `.db` formats fall back to whole-file handling. |
+| JSON / XML merge changed the formatting | A file that only one branch changed is taken byte for byte. A merged JSON file is rewritten with the indentation of its first indented line, so files with mixed indentation are normalised; merged XML uses double-quoted attributes. Report the file if anything else changed. |
 | Validation failed | Nothing was written. Check the reported errors (the report export includes them) and report a bug with the three input files if possible. |

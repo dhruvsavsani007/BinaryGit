@@ -1,8 +1,10 @@
 # BinaryGit — intelligent diff & merge for binary files in Git
 
-BinaryGit makes Excel workbooks (and other binary files) first-class citizens
-in Git. Without it, `git diff` reports "Binary files differ" and every
-concurrent edit of a workbook is a conflict. With it you get:
+BinaryGit makes Excel workbooks, Word documents, PowerPoint decks, SQLite
+databases and other binary or structured files first-class citizens in Git.
+Without it, `git diff` reports "Binary files differ" and every concurrent edit
+of such a file is a conflict. With it you get (Excel shown; the other formats
+are summarised under [Supported formats](#supported-formats)):
 
 - **Structured diffs**: added, deleted or renamed sheets, sheet order;
   inserted and deleted rows/columns; changed values, formulas, formulas
@@ -29,14 +31,33 @@ concurrent edit of a workbook is a conflict. With it you get:
 
 ## Installation
 
-Requirements: Python 3.12+, Git 2.30+, and Node 18+ (only to rebuild the GUI).
+**Standalone (no Python needed):** download `binarygit-<version>-<os>.zip` from
+the releases page, unzip it anywhere and put the `binarygit` folder on your
+PATH. Parquet files are compared as whole files in this build.
+
+**Per-user install from a checkout** (creates a private environment, adds a
+`binarygit` command; no administrator rights):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\install.ps1 [-ConfigureGit] [-WithParquet] [-Shortcut]
+# remove again: scripts\install.ps1 -Uninstall
+```
+
+```bash
+sh scripts/install.sh [--configure-git] [--with-parquet]     # macOS / Linux; --uninstall to remove
+```
+
+`-ConfigureGit` / `--configure-git` registers the drivers in your global Git
+configuration; without it, run `binarygit install` inside each repository.
+
+**For development** — requirements: Python 3.12+, Git 2.30+, and Node 18+ (only to rebuild the GUI):
 
 ```bash
 git clone <this repository> binarygit && cd binarygit
 python -m venv .venv
 .venv/Scripts/activate            # Windows (bash: source .venv/Scripts/activate)
 # source .venv/bin/activate       # macOS / Linux
-pip install -e ".[legacy,dev]"    # legacy = .xls/.xlsb readers, dev = pytest/httpx
+pip install -e ".[legacy,parquet,dev]"   # legacy = .xls/.xlsb readers, parquet = pyarrow, dev = test tools
 
 # build the web UI (output goes to binarygit/server/static)
 cd frontend && npm install && npm run build && cd ..
@@ -46,11 +67,13 @@ cd frontend && npm install && npm run build && cd ..
 
 ```bash
 cd /path/to/your/repo
-binarygit install            # configures diff/merge drivers + .gitattributes for this repo
+binarygit install            # diff/merge drivers + .gitattributes for Excel, Word, PowerPoint
+# binarygit install --formats excel,word,powerpoint,sqlite,json   # choose formats (or: all)
 # binarygit install --global # ...or for every repository of this user
 
 git diff budget.xlsx         # readable, cell-level text diff
-git merge feature            # workbooks merge automatically when changes are independent
+git merge feature            # files merge automatically when changes are independent
+binarygit cell-history budget.xlsx "Budget!C7"   # every commit that changed one cell
 
 binarygit serve              # GUI at http://127.0.0.1:8765
 ```
@@ -76,12 +99,13 @@ cd demo-repos/cell-conflicts && git merge feature && binarygit serve --repo .
 | Command | Purpose |
 |---|---|
 | `binarygit serve [--repo PATH] [--port 8765]` | Start the GUI/API (localhost only) |
-| `binarygit install [--global] [--no-attributes] [--pattern GLOB] [--hook]` | Configure Git drivers (and optionally a pre-commit hook) |
+| `binarygit install [--global] [--formats LIST] [--no-attributes] [--pattern GLOB] [--hook]` | Configure Git drivers (and optionally a pre-commit hook) |
 | `binarygit uninstall [--global]` / `binarygit check` | Remove / inspect the configuration |
 | `binarygit status [--json]` | Binary-aware working tree status |
 | `binarygit diff OLD NEW [--format text\|json\|html\|md\|csv] [-o FILE]` | Diff two files on disk |
 | `binarygit diff-rev PATH [--old REV] [--new REV\|WORKTREE\|INDEX]` | Diff a file between revisions |
 | `binarygit log PATH` | History of a file (follows renames) |
+| `binarygit cell-history PATH Sheet!A1 [--rev REV] [-n N] [--json]` | Every commit that changed one cell (follows inserted rows, sheet and file renames) |
 | `binarygit merge BASE OURS THEIRS -o OUT [--rules F] [--take ours\|theirs]` | Three-way merge files on disk |
 | `binarygit conflicts [-v]` | Analyse conflicted files in the repository |
 | `binarygit resolve PATH [-i] [--rules F] [--take S] [--confirm] [--stage]` | Resolve a conflicted file |
@@ -107,9 +131,19 @@ cd demo-repos/cell-conflicts && git merge feature && binarygit serve --repo .
 | Format | Diff | Merge |
 |---|---|---|
 | `.xlsx`, `.xlsm`, `.xltx`, `.xltm` | Full structural | Full three-way |
+| `.docx`, `.docm`, `.dotx` | Paragraphs, tables, headers/footers, footnotes, comments, formatting, styles, media | Paragraph-level three-way (tables cell by cell; styles, lists, notes merged by id; images carried over) |
+| `.pptx`, `.pptm`, `.potx` | Slides added / removed / moved, shape text, moved or resized shapes, speaker notes | Slide-, shape- and paragraph-level three-way (colliding new slide/shape ids renumbered) |
+| `.sqlite`, `.sqlite3`, `.db`, `.db3` | Schema and rows by primary key | Row- and cell-level three-way; schema objects by name |
+| `.json`, `.ipynb`, `.geojson` | Paths (`$.a.b[2]`) | Key- and item-level three-way, layout kept |
+| `.xml`, `.csproj`, `.props`, `.resx`, `.svg` … | Elements and attributes | Element-level three-way (items aligned by `Include`, `id`, `name` …) |
+| `.parquet` (needs `pyarrow`) | Schema and rows (by key column) | One side, or choose |
 | `.csv`, `.tsv` | Cell-level with row alignment | Cell-level three-way |
 | `.xls`, `.xlsb` | Values (via xlrd / pyxlsb) | Refused (reported as conflict) |
 | Anything else | Size/hash | Only when one side is unchanged |
+
+Git already merges JSON and XML line by line; `binarygit install --formats json,xml`
+replaces only the *merge* for them (two branches adding a key or a
+`PackageReference` no longer conflict) and keeps Git's own line diff.
 
 New formats are plugins (`binarygit.plugins` entry point). See
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#8-writing-a-plugin).
@@ -129,5 +163,9 @@ New formats are plugins (`binarygit.plugins` entry point). See
 pytest                        # unit tests + end-to-end tests against real Git repositories
 ruff check binarygit tests tools
 python tools/corpus_check.py <folder-of-workbooks> [--libreoffice]   # real-world corpus check (keep corpora out of the repo)
+python tools/corpus_office.py <folder-of-docx-pptx> [--libreoffice]  # same for Word / PowerPoint
+python tools/corpus_sqlite.py <folder-of-databases>
+python tools/ui_check.py      # browser checks of the GUI (Playwright)
 cd frontend && npm run dev    # GUI dev server (proxies /api to binarygit serve on :8765)
+pip install pyinstaller && python tools/build_exe.py   # standalone build in dist/
 ```

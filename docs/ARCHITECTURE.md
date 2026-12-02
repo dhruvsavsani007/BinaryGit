@@ -35,6 +35,8 @@ binarygit/
     registry.py              built-in + entry-point plugin discovery
     opc.py                   hardened ZIP/OPC package reader/writer
     xmlutil.py               safe XML parsing, byte-level splicing, namespace-preserving serializer
+    xmltree.py               lossless prefix-literal XML tree (merging Word/PowerPoint/XML parts)
+    merge3.py                diff3 over aligned sequences (shared by every structured merge)
   formats/
     excel/
       refs.py                A1 reference helpers
@@ -49,6 +51,18 @@ binarygit/
       validate.py            output validation
       textconv.py            text rendering for `git diff`
       plugin.py              ExcelPlugin
+    ooxml/
+      opcmerge.py            part-level three-way merge of Open XML packages, rId renumbering, validation
+      word.py                Word: paragraph-level diff/merge profile, text extraction
+      powerpoint.py          PowerPoint: slides by sldId, shapes by id, slide presence, id renumbering
+      common.py              shared session base (LibreOffice check), document-properties profile
+    treemerge.py             element-tree three-way merge with per-format profiles
+    docview.py               side-by-side "document" view payload (aligned rows, word segments)
+    json_plugin.py           JSON: value merge, layout-preserving writer
+    xml_plugin.py            generic XML diff/merge
+    sqlite_plugin.py         SQLite: schema/row diff, row-level merge replayed on ours
+    parquet_plugin.py        Parquet (pyarrow): schema/row diff, side choice on merge
+    tablediff.py             keyed-table diff + grid payload (SQLite, Parquet)
     grid.py                  generic value-grid diff/merge (CSV, legacy readers)
     csv_plugin.py            CSV/TSV: diff + cell-level merge
     legacy_excel.py          .xls (xlrd) / .xlsb (pyxlsb): read-only diff, merge refused
@@ -56,9 +70,10 @@ binarygit/
   git/
     repo.py                  Git CLI wrapper (status, revisions, history, stages, guarded mutations)
     driver.py                merge-driver and textconv entry points
-    install.py               git config / .gitattributes installer
+    install.py               git config / .gitattributes installer (format groups)
   services/
     workspace.py             repository summary, revision diffs, comparisons
+    cellhistory.py           history of one cell across commits
     sessions.py              merge-session manager and the safe apply pipeline
     report.py                diff/merge report export (HTML, Markdown, CSV, JSON)
     settings.py              user settings (~/.binarygit/settings.json)
@@ -68,6 +83,8 @@ binarygit/
 frontend/                    React + TypeScript single-page app
 tests/                       pytest suite (unit tests + real Git repositories)
 examples/                    gitattributes / gitconfig samples, demo repository generator
+scripts/                     per-user installers (install.ps1, install.sh)
+tools/                       corpus harnesses, UI check, benchmark, standalone build (build_exe.py)
 ```
 
 The layers map onto the requested components:
@@ -298,10 +315,61 @@ auto-committed.
 7. `git add` only when the user also asked to mark the file resolved;
 8. write an audit log of every decision to `.git/binarygit/resolutions/`.
 
+### 5.1 Structured formats (Word, PowerPoint, JSON, XML, SQLite)
+
+All of them share one idea: align, then diff3.
+
+- `core/merge3.py` aligns base→ours and base→theirs with `SequenceMatcher`
+  over an identity *key* (an `id` field, `w14:paraId`, a shape id, `Include`
+  …, falling back to the canonical content) and pairs edited items inside
+  replaced blocks by similarity. Items aligned on all three sides are
+  *anchors* and are merged recursively; the regions between anchors follow
+  diff3 rules (one side changed → take it, both changed → conflict). Two
+  refinements avoid needless conflicts: different insertions of identified
+  items at the same place are kept both (ours first), and a clashing region
+  with the same number of compatible items on all sides is merged position by
+  position. Conflicts own a *slot* (the output items of their region), so a
+  decision only swaps that slot.
+- `core/xmltree.py` parses XML with expat *without* namespace processing, so
+  prefixes, declarations (including ones only `mc:Ignorable` refers to),
+  comments and the prolog survive; DTD internal subsets and entity
+  declarations are refused. `formats/treemerge.py` merges element trees
+  (attributes and texts one by one, children with `merge_seq`) under a
+  *profile* per vocabulary: Word ignores `w:rsid*` and proofing marks, merges
+  paragraphs atomically (with typed text as a manual option) and matches them
+  by `w14:paraId`; PowerPoint matches shapes by `cNvPr/@id` and renumbers
+  colliding new shape ids while writing.
+- `formats/ooxml/opcmerge.py` merges packages part by part. Parts get
+  *canonical names* first — PowerPoint renames `slideN.xml` by position on
+  every save, so slides are matched by `sldId`; media files are matched by
+  content. A part changed on one side is taken with its relationships; a part
+  changed on both is tree-merged. Content that comes from theirs (or base)
+  keeps working because its `r:id` / `r:embed` values are renumbered against
+  the output relationships *while writing* (a serializer hook — the merged
+  tree is never mutated, so decisions can be changed and rebuilt). Slide
+  presence is merged three-way on the slide list, kept slides keep their
+  speaker notes, and the slide list is rebuilt to match the slides written.
+- JSON is merged as values (objects by key, arrays by `merge_seq`); the writer
+  re-creates the source layout (indent unit, separators, one-line containers,
+  escaping, number spelling, final newline, CRLF, BOM).
+- SQLite rows are keyed by primary key (`rowid` otherwise). The merge is a
+  list of operations replayed on an in-memory copy of ours; each operation is
+  tried in a savepoint first, and one that violates a constraint becomes a
+  conflict. Triggers are suspended during the replay (their effects are
+  already part of theirs' rows) and recreated afterwards. Validation runs
+  `integrity_check`, re-reads every table and compares it with a pure Python
+  model of the plan.
+
 ## 6. Technical limitations
 
 | Area | Limitation | Behaviour |
 |---|---|---|
+| Word | Paragraphs are the merge unit | Two edits to the same paragraph conflict even when they touch different words; tracked changes and comments are carried as content, not interpreted |
+| Word / PowerPoint | Part names other than slides and media are matched by path | Headers/footers renumbered between versions would be compared by name |
+| PowerPoint | Animations (`p:timing`) refer to shape ids | Renumbered shape ids are not updated inside animation timelines added on the other branch |
+| JSON / XML | Merged files are re-serialised | JSON keeps the first indentation unit (mixed indentation is normalised); XML attributes are written with double quotes |
+| SQLite | Up to 2 million rows; no common ancestor → no row merge | Bigger databases are compared as whole files; without a base the merge is refused |
+| Parquet | No writer | Diff only; a merge takes one side or asks |
 | openpyxl-free writing | Only modelled sheet elements are merged at element level | Unmodelled sheet content (drawing anchors, page setup, x14 extensions) is merged as a whole per sheet ("skeleton"); both sides changed -> `sheet_objects` conflict. Hyperlinks and autofilters are modelled individually |
 | Part paths | Parts are matched by path | Parts *added* on both sides at the same path are kept as two parts (theirs renamed, references redirected). An existing part changed on both sides is a `part` conflict |
 | Tables | Table definitions merge as a whole | Ranges move with rows/columns inserted on either side; a table changed in other ways on both sides is a `part` conflict |
@@ -310,7 +378,7 @@ auto-committed.
 | Cached values | Formula results are not recalculated | `fullCalcOnLoad` makes Excel recalculate on open |
 | .xls / .xlsb | No safe binary writer | Value-only diff; merge refused (conflict) |
 | Encrypted workbooks | Need the password | Clear error, no processing |
-| Performance | Pure Python | About 4 s to diff and about 9 s to merge a 120,000-cell sheet with row insertions (cache and parallelise per sheet in the future) |
+| Performance | Pure Python | About 6 s to merge (parse, merge, write, validate) a 120,000-cell sheet with row insertions; real 120k–330k-cell workbooks take 5–11 s. Word documents with ~400,000 XML elements merge in about 3 s |
 
 ## 7. Implementation roadmap (status)
 
@@ -324,7 +392,8 @@ auto-committed.
 | 6 | UI (React + TypeScript) and REST/WebSocket API | Done |
 | 7 | Git diff/merge drivers + installer | Done |
 | 8 | Tests (unit + real Git repositories), docs, packaging, demo repositories | Done |
-| Next | Per-sheet parallelism; table re-anchoring; hyperlink/autofilter element-level merge; DOCX/PPTX plugins (reusing `core/opc.py` + `xmlutil.py`); SQLite/Parquet diff plugins | Planned |
+| 9 | Word, PowerPoint, JSON, XML, SQLite, Parquet plugins; cell history; installers and standalone builds | Done |
+| Next | Per-sheet parallelism; drawing anchors that move with rows inserted on the other branch; run-level Word merge; Parquet writer | Planned |
 
 ## 8. Writing a plugin
 
@@ -332,11 +401,11 @@ auto-committed.
 from binarygit.core.plugin import FormatPlugin, Capabilities
 from binarygit.core.model import FileDiff, Change, CAT_MODIFIED
 
-class JsonPlugin(FormatPlugin):
-    name = "json"
-    label = "JSON"
-    extensions = (".json",)
-    capabilities = Capabilities(diff=True, merge=False, textconv=True)
+class YamlPlugin(FormatPlugin):
+    name = "yaml"
+    label = "YAML"
+    extensions = (".yaml", ".yml")
+    capabilities = Capabilities(diff=True, merge=False, textconv=True, visual="document")
 
     def diff(self, old, new, path="", old_label="old", new_label="new", options=None) -> FileDiff:
         ...
@@ -349,8 +418,13 @@ Register it in your package's `pyproject.toml`:
 
 ```toml
 [project.entry-points."binarygit.plugins"]
-json = "my_package.plugin:JsonPlugin"
+yaml = "my_package.plugin:YamlPlugin"
 ```
+
+A tree-shaped format can reuse the shared engine: `core/merge3.merge_seq`
+for ordered collections, `formats/treemerge.TreeMerger` with a `Profile`
+subclass for XML vocabularies, and `formats/docview.aligned_rows` to build the
+side-by-side view (`view = {"kind": "document", "sections": [...]}`).
 
 A plugin that cannot merge safely must say so: set
 `capabilities.merge = False`, or raise `UnsupportedFormatError` from
