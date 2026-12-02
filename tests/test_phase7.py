@@ -223,3 +223,259 @@ def test_comments_and_vml_on_deleted_cells_are_removed():
            b'<x:Row>5</x:Row><x:Column>1</x:Column></x:ClientData></v:shape></xml>')
     got = move_vml(vml, maps)
     assert b'id="a"' not in got and b"<x:Row>4</x:Row>" in got and b"2, 15, 4, 2, 4, 15, 7, 4" in got
+
+
+# ---------------------------------------------------------------- #2 word-level paragraph merge
+
+SENT = "The quick brown fox jumps over the lazy dog."
+
+
+def docx_of(*paras, edit=None) -> bytes:
+    """``paras``: list of paragraphs, each a list of (text, bold) runs."""
+    import docx
+    d = docx.Document()
+    for runs in paras:
+        p = d.add_paragraph()
+        for text, bold in runs:
+            p.add_run(text).bold = bold or None
+    b = io.BytesIO()
+    d.save(b)
+    return b.getvalue()
+
+
+def docx_paras(data: bytes) -> list[list[tuple[str, bool]]]:
+    import docx
+    out = []
+    for p in docx.Document(io.BytesIO(data)).paragraphs:
+        runs = [(r.text, bool(r.bold)) for r in p.runs if r.text]
+        # adjacent runs with the same formatting read as one
+        merged: list[tuple[str, bool]] = []
+        for t, bold in runs:
+            if merged and merged[-1][1] == bold:
+                merged[-1] = (merged[-1][0] + t, bold)
+            else:
+                merged.append((t, bold))
+        out.append(merged)
+    return out
+
+
+def merge_docx(b, o, t):
+    p = find_plugin("a.docx", b)
+    return p.merge(b, o, t, "a.docx", {"libreoffice": "off"})
+
+
+def test_word_edits_to_different_words_of_one_paragraph_merge():
+    base = docx_of([(SENT, False)], [("Second paragraph.", False)])
+    ours = docx_of([("The quick red fox jumps over the lazy dog.", False)], [("Second paragraph.", False)])
+    theirs = docx_of([("The quick brown fox jumps over the sleepy dog!", False)], [("Second paragraph.", False)])
+    s = merge_docx(base, ours, theirs)
+    out = ok_output(s)
+    assert docx_paras(out)[0] == [("The quick red fox jumps over the sleepy dog!", False)]
+    assert any("combined both branches" in n.description for n in s.notes)
+
+
+def test_word_formatting_on_one_branch_and_text_on_the_other():
+    base = docx_of([(SENT, False)])
+    ours = docx_of([("The ", False), ("quick", True), (" brown fox jumps over the lazy dog.", False)])
+    # theirs' text is split into runs differently (as Word does after edits): irrelevant
+    theirs = docx_of([("The quick brown fox ", False), ("leaps over the lazy dog.", False)])
+    out = ok_output(merge_docx(base, ours, theirs))
+    assert docx_paras(out)[0] == [("The ", False), ("quick", True), (" brown fox leaps over the lazy dog.", False)]
+
+
+def test_word_overlapping_edits_still_conflict():
+    base = docx_of([(SENT, False)])
+    ours = docx_of([("The quick red fox jumps over the lazy dog.", False)])
+    theirs = docx_of([("The quick green fox jumps over the lazy dog.", False)])
+    s = merge_docx(base, ours, theirs)
+    assert len(s.conflicts) == 1 and s.conflicts[0].category == "paragraph"
+    assert "manual" in s.conflicts[0].options
+
+
+def test_word_paragraph_properties_changed_on_both_branches_conflict():
+    import docx
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+
+    def aligned(text, how):
+        d = docx.Document()
+        p = d.add_paragraph(text)
+        p.alignment = how
+        b = io.BytesIO()
+        d.save(b)
+        return b.getvalue()
+    base = docx_of([(SENT, False)])
+    ours = aligned("The quick red fox jumps over the lazy dog.", WD_ALIGN_PARAGRAPH.CENTER)
+    theirs = aligned("The quick brown fox jumps over the sleepy dog.", WD_ALIGN_PARAGRAPH.RIGHT)
+    assert len(merge_docx(base, ours, theirs).conflicts) == 1
+
+
+def test_powerpoint_edits_to_different_words_of_one_paragraph_merge():
+    import pptx
+
+    def deck(text):
+        p = pptx.Presentation()
+        s = p.slides.add_slide(p.slide_layouts[1])
+        s.shapes.title.text = "Title"
+        s.placeholders[1].text_frame.text = text
+        b = io.BytesIO()
+        p.save(b)
+        return b.getvalue()
+    base, ours = deck(SENT), deck("The quick red fox jumps over the lazy dog.")
+    theirs = deck("The quick brown fox jumps over the sleepy dog.")
+    p = find_plugin("a.pptx", base)
+    out = ok_output(p.merge(base, ours, theirs, "a.pptx", {"libreoffice": "off"}))
+    body = pptx.Presentation(io.BytesIO(out)).slides[0].placeholders[1].text_frame.text
+    assert body == "The quick red fox jumps over the sleepy dog."
+
+
+def test_word_text_box_inside_a_paragraph_is_merged_recursively():
+    from binarygit.core.xmltree import parse as xparse
+    from binarygit.formats.ooxml.word import WordProfile
+
+    def para(inner: str) -> object:
+        return xparse((f'<w:p w14:paraId="1"><w:r><w:t xml:space="preserve">Before </w:t></w:r><w:r><w:drawing><wps:txbx>'
+                       f'<w:txbxContent><w:p w14:paraId="2"><w:r><w:t>{inner}</w:t></w:r></w:p></w:txbxContent>'
+                       f'</wps:txbx></w:drawing></w:r></w:p>').encode()).root
+    b, o, t = para("one two three"), para("zero two three"), para("one two four")
+    m = WordProfile().merge_atomic(b, o, t)
+    assert m is not None
+    assert "".join(m.itertext()) == "Before zero two four"
+    assert WordProfile().merge_atomic(b, para("one TWO three"), para("one 2 three")) is None
+
+
+# ---------------------------------------------------------------- #3 PowerPoint ids in animations / connectors
+
+TIMING = ('<p:timing><p:tnLst><p:par><p:cTn id="1" dur="indefinite" restart="never" nodeType="tmRoot"><p:childTnLst>'
+          '<p:seq concurrent="1" nextAc="seek"><p:cTn id="2" dur="indefinite" nodeType="mainSeq"><p:childTnLst><p:par>'
+          '<p:cTn id="3" fill="hold"><p:stCondLst><p:cond delay="indefinite"/></p:stCondLst><p:childTnLst><p:par>'
+          '<p:cTn id="4" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst><p:par>'
+          '<p:cTn id="5" presetID="1" presetClass="entr" presetSubtype="0" fill="hold" grpId="0" nodeType="clickEffect">'
+          '<p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst><p:set><p:cBhvr><p:cTn id="6" dur="1" fill="hold">'
+          '<p:stCondLst><p:cond delay="0"/></p:stCondLst></p:cTn><p:tgtEl><p:spTgt spid="{spid}"/></p:tgtEl>'
+          '<p:attrNameLst><p:attrName>style.visibility</p:attrName></p:attrNameLst></p:cBhvr><p:to>'
+          '<p:strVal val="visible"/></p:to></p:set></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par>'
+          '</p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn><p:prevCondLst><p:cond evt="onPrev" delay="0"><p:tgtEl>'
+          '<p:sldTgt/></p:tgtEl></p:cond></p:prevCondLst><p:nextCondLst><p:cond evt="onNext" delay="0"><p:tgtEl>'
+          '<p:sldTgt/></p:tgtEl></p:cond></p:nextCondLst></p:seq></p:childTnLst></p:cTn></p:par></p:tnLst>'
+          '<p:bldLst><p:bldP spid="{spid}" grpId="0"/></p:bldLst></p:timing>')
+
+
+def _deck(add=None, animate=False, connect=False) -> bytes:
+    import pptx
+    from pptx.enum.shapes import MSO_CONNECTOR
+    from pptx.util import Inches
+    p = pptx.Presentation()
+    s = p.slides.add_slide(p.slide_layouts[5])
+    s.shapes.title.text = "Title"
+    if add:
+        box = s.shapes.add_textbox(Inches(1), Inches(3), Inches(3), Inches(1))
+        box.text_frame.text = add
+        if connect:
+            c = s.shapes.add_connector(MSO_CONNECTOR.STRAIGHT, Inches(0), Inches(0), Inches(1), Inches(1))
+            c.begin_connect(box, 0)
+            c.end_connect(s.shapes.title, 2)
+    b = io.BytesIO()
+    p.save(b)
+    data = b.getvalue()
+    if animate:
+        ps = parts(data)
+        sid = re.search(rb'<p:cNvPr id="(\d+)" name="TextBox', ps["ppt/slides/slide1.xml"]).group(1).decode()
+        ps["ppt/slides/slide1.xml"] = ps["ppt/slides/slide1.xml"].replace(b"</p:sld>", TIMING.format(spid=sid).encode()
+                                                                          + b"</p:sld>")
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+            for n, x in ps.items():
+                z.writestr(n, x)
+        data = out.getvalue()
+    return data
+
+
+def _shape_ids(slide: bytes) -> dict[str, str]:
+    return {m.group(2).decode(): m.group(1).decode() for m in re.finditer(rb'<p:cNvPr id="(\d+)" name="([^"]*)"', slide)}
+
+
+def test_theirs_animation_and_connector_follow_a_renumbered_shape():
+    base = _deck()
+    ours = _deck(add="ours box")
+    theirs = _deck(add="theirs box", animate=True, connect=True)
+    p = find_plugin("a.pptx", base)
+    s = p.merge(base, ours, theirs, "a.pptx", {"libreoffice": "off"})
+    out = ok_output(s)
+    slide = parts(out)["ppt/slides/slide1.xml"]
+    texts = re.findall(rb'<p:cNvPr id="(\d+)" name="TextBox \d+"/>.*?<a:t>([^<]*)</a:t>', slide, re.S)
+    ids = {t.decode(): i.decode() for i, t in texts}
+    assert set(ids) == {"ours box", "theirs box"} and ids["ours box"] != ids["theirs box"]
+    new = ids["theirs box"]
+    assert re.findall(rb'<p:spTgt spid="(\d+)"/>', slide) == [new.encode()]
+    assert re.findall(rb'<p:bldP spid="(\d+)"', slide) == [new.encode()]
+    assert re.search(rb'<a:stCxn id="(\d+)"', slide).group(1).decode() == new
+    title = _shape_ids(slide)["Title 1"]
+    assert re.search(rb'<a:endCxn id="(\d+)"', slide).group(1).decode() == title
+    assert len(set(_shape_ids(slide).values())) == len(_shape_ids(slide))      # ids unique
+
+
+def test_ours_shapes_keep_their_ids_when_theirs_collides():
+    base = _deck()
+    ours = _deck(add="ours box", animate=True)
+    theirs = _deck(add="theirs box")
+    s = find_plugin("a.pptx", base).merge(base, ours, theirs, "a.pptx", {"libreoffice": "off"})
+    slide = parts(ok_output(s))["ppt/slides/slide1.xml"]
+    ours_id = re.search(rb'<p:cNvPr id="(\d+)" name="TextBox \d+"/>(?:(?!<p:cNvPr).)*?ours box', slide, re.S).group(1)
+    assert re.findall(rb'<p:spTgt spid="(\d+)"/>', slide) == [ours_id]
+
+
+# ---------------------------------------------------------------- #4 tables changed on both branches
+
+def _table_xml(data: bytes) -> bytes:
+    return next(x for n, x in parts(data).items() if n.startswith("xl/tables/"))
+
+
+def _xl_merge(mo, mt):
+    import factory
+    return find_plugin("b.xlsx").merge(factory.build(table=True), factory.build(mo, table=True),
+                                       factory.build(mt, table=True), "b.xlsx", {"libreoffice": "off"})
+
+
+def _extend_rows(wb):
+    import factory
+    factory.excel_insert_rows(wb, "Sales", 12)          # a new last row inside the table
+    ws = wb["Sales"]
+    ws["A12"], ws["B12"], ws["C12"], ws["D12"] = "Lakes", 1, 2, "=B12+C12"
+    ws.tables["SalesTable"].ref = "A1:D12"
+
+
+def _add_column(wb):
+    ws = wb["Sales"]
+    ws["E1"] = "Margin"
+    for r in range(2, 12):
+        ws[f"E{r}"] = r
+    ws.tables["SalesTable"].ref = "A1:E11"
+
+
+def test_table_extended_on_one_branch_and_widened_on_the_other():
+    s = _xl_merge(_extend_rows, _add_column)
+    out = ok_output(s)
+    x = _table_xml(out)
+    assert b'ref="A1:E12"' in x
+    assert re.findall(rb'<tableColumn [^>]*name="([^"]*)"', x) == [b"Region", b"Q1", b"Q2", b"Total", b"Margin"]
+    assert b'tableColumns count="5"' in x
+    t = load_workbook(io.BytesIO(out))["Sales"].tables["SalesTable"]
+    assert t.ref == "A1:E12"
+
+
+def test_table_style_on_one_branch_rows_on_the_other():
+    def style(wb):
+        wb["Sales"].tables["SalesTable"].tableStyleInfo.name = "TableStyleLight1"
+    x = _table_xml(ok_output(_xl_merge(style, _extend_rows)))
+    assert b'ref="A1:D12"' in x and b'name="TableStyleLight1"' in x
+
+
+def test_table_columns_added_at_the_same_place_on_both_branches_conflict():
+    def other(wb):
+        ws = wb["Sales"]
+        ws["E1"] = "Cost"
+        for r in range(2, 12):
+            ws[f"E{r}"] = -r
+        ws.tables["SalesTable"].ref = "A1:E11"
+    s = _xl_merge(_add_column, other)
+    assert s.conflicts

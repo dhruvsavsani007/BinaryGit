@@ -27,6 +27,9 @@ SHAPES = {"p:sp", "p:pic", "p:graphicFrame", "p:grpSp", "p:cxnSp", "p:contentPar
 KINDS = {"p:sp": "shape", "p:pic": "picture", "p:graphicFrame": "graphic frame", "p:grpSp": "group",
          "p:cxnSp": "connector", "a:p": "paragraph", "p:sldId": "slide", "a:tr": "table row", "a:tc": "table cell",
          "p:notes": "notes", "p:transition": "transition", "p:timing": "animation"}
+# references to a shape id (p:cNvPr/@id) inside a slide
+SHAPE_REFS = {"p:spTgt": "spid", "p:bldP": "spid", "p:bldGraphic": "spid", "p:bldDgm": "spid",
+              "p:bldOleChart": "spid", "a:stCxn": "id", "a:endCxn": "id"}
 ATOMIC = {"a:p", "a:xfrm", "p:spPr", "a:bodyPr", "p:transition", "p:timing", "a:tcPr"}
 
 
@@ -107,24 +110,43 @@ class PptProfile(Profile):
     def renumber_ok(self, n: XNode) -> bool:
         return n.tag in SHAPES
 
-    def make_write_hook(self):
-        seen: set[str] = set()
-        top = [0]
+    def make_write_hook(self, root: XNode | None = None, is_theirs=None):
+        """Shapes added on both branches may share an id (p:cNvPr/@id).  The
+        copy that came from theirs gets a new id, and so do theirs' references
+        to it: animation targets, build steps and connector ends."""
+        if root is None:
+            return None
+        theirs = is_theirs or (lambda _n: False)
+        shapes = [n for n in root.iter("p:cNvPr")]
+        seen = {n.attrs.get("id", "") for n in shapes if not theirs(n)}
+        top = max((int(v) for v in (n.attrs.get("id", "") for n in shapes) if v.isdigit()), default=0)
+        new_id: dict[int, str] = {}
+        moved: dict[str, str] = {}
+        for n in shapes:
+            if not theirs(n):
+                continue
+            v = n.attrs.get("id", "")
+            if v in seen:
+                top += 1
+                new_id[id(n)] = moved[v] = str(top)
+            seen.add(new_id.get(id(n), v))
+        if not new_id:
+            return None
 
         def hook(node: XNode, attrs: dict) -> dict:
-            if node.tag != "p:cNvPr":
-                return attrs
-            v = attrs.get("id", "")
-            if v.isdigit():
-                top[0] = max(top[0], int(v))
-            if v in seen:
-                top[0] = max(top[0], *(int(x) for x in seen if x.isdigit())) + 1
-                attrs = dict(attrs)
-                attrs["id"] = str(top[0])
-                v = attrs["id"]
-            seen.add(v)
+            if node.tag == "p:cNvPr" and id(node) in new_id:
+                return {**attrs, "id": new_id[id(node)]}
+            ref = SHAPE_REFS.get(node.tag)
+            if ref and theirs(node) and attrs.get(ref) in moved:
+                return {**attrs, ref: moved[attrs[ref]]}
             return attrs
         return hook
+
+    def merge_atomic(self, b: XNode, o: XNode, t: XNode) -> XNode | None:
+        if o.tag != "a:p":
+            return None
+        from binarygit.formats.ooxml.runmerge import DRAWINGML, merge_paragraph
+        return merge_paragraph(b, o, t, DRAWINGML, merge_node=self.merge_nested)
 
     def manual_node(self, ours: XNode, value: str) -> XNode | None:
         if ours.tag != "a:p":

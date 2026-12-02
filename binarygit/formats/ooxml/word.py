@@ -1,9 +1,10 @@
 """Word (.docx) plugin: paragraph-level diff and three-way merge.
 
-Merge granularity is the paragraph: two branches editing different
-paragraphs (or different cells of a table, different styles, headers,
-footnotes ...) merge automatically; editing the *same* paragraph differently
-is a conflict that can be resolved with ours / theirs / base or typed text.
+Two branches editing different paragraphs (or different cells of a table,
+different styles, headers, footnotes ...) merge automatically.  A paragraph
+edited on both branches is merged word by word (runmerge.py); only edits to
+the same words are a conflict, resolved with ours / theirs / base or typed
+text.
 Paragraphs are matched by Word's ``w14:paraId`` when present, otherwise by
 text similarity.  Revision-session ids (``w:rsid*``), proofing marks and
 other save noise are ignored when comparing.
@@ -122,6 +123,12 @@ class WordProfile(Profile):
             name = n.find("w:name")
             return f"style {name.attrs.get('w:val') if name is not None else n.attrs.get('w:styleId')}"
         return super().describe(n)
+
+    def merge_atomic(self, b: XNode, o: XNode, t: XNode) -> XNode | None:
+        if o.tag != "w:p":
+            return None
+        from binarygit.formats.ooxml.runmerge import WORD, merge_paragraph
+        return merge_paragraph(b, o, t, WORD, merge_node=self.merge_nested)
 
     def manual_node(self, ours: XNode, value: str) -> XNode | None:
         if ours.tag != "w:p":

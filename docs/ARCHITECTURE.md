@@ -342,10 +342,19 @@ All of them share one idea: align, then diff3.
   comments and the prolog survive; DTD internal subsets and entity
   declarations are refused. `formats/treemerge.py` merges element trees
   (attributes and texts one by one, children with `merge_seq`) under a
-  *profile* per vocabulary: Word ignores `w:rsid*` and proofing marks, merges
-  paragraphs atomically (with typed text as a manual option) and matches them
-  by `w14:paraId`; PowerPoint matches shapes by `cNvPr/@id` and renumbers
-  colliding new shape ids while writing.
+  *profile* per vocabulary: Word ignores `w:rsid*` and proofing marks, treats
+  paragraphs as units (with typed text as a manual option) and matches them
+  by `w14:paraId`; PowerPoint matches shapes by `cNvPr/@id`. When both
+  branches added a shape with the same id, theirs' copy is renumbered while
+  writing, together with theirs' references to it (`p:spTgt`, `p:bldP`,
+  `a:stCxn`/`a:endCxn`); ours' ids never change. A paragraph changed on both
+  branches goes to `formats/ooxml/runmerge.py`: it becomes a list of tokens
+  (each word and space with its run formatting; tabs, breaks, fields,
+  hyperlinks and images as single tokens), the three lists are merged with
+  `merge_seq`, and the paragraph is rebuilt with one run per stretch of equal
+  formatting. How Word happened to split runs does not matter. An embedded
+  object changed on both branches (a text box) is merged recursively with the
+  same profile. Overlapping edits fall back to a paragraph conflict.
 - `formats/ooxml/opcmerge.py` merges packages part by part. Parts get
   *canonical names* first — PowerPoint renames `slideN.xml` by position on
   every save, so slides are matched by `sldId`; media files are matched by
@@ -371,15 +380,15 @@ All of them share one idea: align, then diff3.
 
 | Area | Limitation | Behaviour |
 |---|---|---|
-| Word | Paragraphs are the merge unit | Two edits to the same paragraph conflict even when they touch different words; tracked changes and comments are carried as content, not interpreted |
+| Word / PowerPoint | A paragraph changed on both branches is merged word by word | Edits that touch the same or adjacent words conflict; a paragraph property (alignment, style) changed on both sides conflicts; tracked changes and comments are carried as content, not interpreted |
 | Word / PowerPoint | Part names other than slides and media are matched by path | Headers/footers renumbered between versions would be compared by name |
-| PowerPoint | Animations (`p:timing`) refer to shape ids | Renumbered shape ids are not updated inside animation timelines added on the other branch |
+| PowerPoint | Animations (`p:timing`) are merged as a whole | Animations changed on both branches of the same slide conflict. When a shape theirs added gets a new id, theirs' animation targets, build steps and connector ends follow it |
 | JSON / XML | Merged files are re-serialised | JSON keeps the first indentation unit (mixed indentation is normalised); XML attributes are written with double quotes |
 | SQLite | Up to 2 million rows; no common ancestor → no row merge | Bigger databases are compared as whole files; without a base the merge is refused |
 | Parquet | No writer | Diff only; a merge takes one side or asks |
 | openpyxl-free writing | Only modelled sheet elements are merged at element level | Unmodelled sheet content (drawing anchors, page setup, x14 extensions) is merged as a whole per sheet ("skeleton"); both sides changed -> `sheet_objects` conflict. Hyperlinks and autofilters are modelled individually |
 | Part paths | Parts are matched by path | Parts *added* on both sides at the same path are kept as two parts (theirs renamed, references redirected). An existing part changed on both sides is a `part` conflict |
-| Tables | Table definitions merge as a whole | Ranges move with rows/columns inserted on either side; a table changed in other ways on both sides is a `part` conflict |
+| Tables | Table definitions merge column by column (`excel/tables.py`) | Ranges move with rows/columns inserted on either side and are merged corner by corner (extended on one branch, widened on the other: both). Columns added at the same place on both branches, or two columns with the same name, are a `part` conflict |
 | Structure | Rows/columns inserted at the *same* place on both sides | `structure` conflict for that sheet (choose a whole sheet) unless the insertions are identical. Objects anchored to cells move with the rows; a drawing changed on both branches is still a `part` conflict (not merged object by object), and pivot-cache source ranges are not moved |
 | Workbook relationships | External links, pivot caches, connections, VBA project relationships added by theirs | Reported as an `unsupported` conflict (keep ours or take theirs' whole file) |
 | Cached values | Formula results are not recalculated | `fullCalcOnLoad` makes Excel recalculate on open |
@@ -400,7 +409,7 @@ All of them share one idea: align, then diff3.
 | 7 | Git diff/merge drivers + installer | Done |
 | 8 | Tests (unit + real Git repositories), docs, packaging, demo repositories | Done |
 | 9 | Word, PowerPoint, JSON, XML, SQLite, Parquet plugins; cell history; installers and standalone builds | Done |
-| Next | Per-sheet parallelism; run-level Word merge; Parquet writer | Planned |
+| Next | Per-sheet parallelism; Parquet writer | Planned |
 
 ## 8. Writing a plugin
 

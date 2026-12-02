@@ -54,6 +54,24 @@ class Profile:
         """Build an element from typed text (enables the 'manual' option)."""
         return None
 
+    def merge_atomic(self, b: XNode, o: XNode, t: XNode) -> XNode | None:
+        """A finer merge of an atomic element changed on both branches (e.g. a
+        paragraph merged word by word); None means it is a conflict."""
+        return None
+
+    def merge_nested(self, b: XNode, o: XNode, t: XNode) -> XNode | None:
+        """Merge an element embedded in an atomic one (a text box inside a
+        paragraph) with this profile; None unless it merges without conflicts."""
+        if o.tag != t.tag or b.tag != o.tag:
+            return None
+        conflicts: list[Conflict] = []
+        tm = TreeMerger(self, conflicts, [])
+        res = tm.merge(b, o, t)
+        if conflicts:
+            return None
+        tm.finalize()
+        return materialize(res)
+
     def describe(self, n: XNode | None) -> str | None:
         """Human-readable value shown in conflicts."""
         if n is None:
@@ -78,8 +96,10 @@ class Profile:
         """Two *different* new elements may share this identity (the writer renumbers them)."""
         return False
 
-    def make_write_hook(self):
-        """Optional stateful ``hook(node, attrs) -> attrs`` applied while writing a merged part."""
+    def make_write_hook(self, root: XNode | None = None, is_theirs=None):
+        """Optional ``hook(node, attrs) -> attrs`` applied while writing a merged
+        part.  ``root`` is the merged tree, ``is_theirs(node)`` tells whether a
+        node was taken from theirs (to renumber theirs' ids and references)."""
         return None
 
 
@@ -170,6 +190,12 @@ class TreeMerger:
         if o.kind == "el" and self.p.prefer_ours(o):
             return o
         if o.kind != "el" or o.tag != t.tag or self.p.atomic(o):
+            if o.kind == "el" and o.tag == t.tag and b.kind == "el" and b.tag == o.tag:
+                m = self.p.merge_atomic(b, o, t)
+                if m is not None:
+                    w = self.p.where(o, path)
+                    self.notes.append(MergeNote("both", f"{w}: combined both branches' edits", self.part, w))
+                    return m
             self._node_conflict(b, o, t, path, slot)
             return o
         r = XNode("el", o.tag)

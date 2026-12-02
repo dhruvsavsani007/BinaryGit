@@ -73,6 +73,27 @@ def edit(data: bytes, kind: str, which: str, insert: bool = False, same: bool = 
     return pkg.to_bytes()
 
 
+def edit_ends(data: bytes, kind: str, which: str) -> bytes:
+    """ours prefixes, theirs suffixes the same paragraph (a word-level merge)."""
+    pkg = Package.from_bytes(data)
+    para, t = ("w:p", "w:t") if kind == "word" else ("a:p", "a:t")
+    for part in targets(pkg, kind):
+        doc = parse(pkg.parts[part], part)
+        for p in doc.root.iter(para):
+            if any(x is not p for x in p.iter(para)):
+                continue          # holds a text box: its paragraphs are separate
+            ts = [x for x in p.iter(t) if x.text.strip()]
+            if len(" ".join(x.text for x in ts).split()) < 3:
+                continue
+            if which == "ours":
+                ts[0].text = "OURSWORD " + ts[0].text
+            else:
+                ts[-1].text = ts[-1].text + " THEIRSWORD"
+            pkg.parts[part] = doc.to_bytes()
+            return pkg.to_bytes()
+    raise LookupError("no paragraph with three words")
+
+
 def _parent(root: XNode, child: XNode) -> XNode:
     for n in root.iter():
         if child in n.children:
@@ -88,9 +109,17 @@ def open_with_python_lib(data: bytes, kind: str) -> str:
         # all text runs (content controls and text boxes included), read through python-docx / lxml
         return "".join(t.text or "" for t in d.element.body.iter(qn("w:t")))
     import pptx
+
+    def walk(shapes):
+        for sh in shapes:
+            if sh.shape_type == 6:          # MSO_SHAPE_TYPE.GROUP
+                yield from walk(sh.shapes)
+            else:
+                yield sh
     p = pptx.Presentation(io.BytesIO(data))
-    return "\n".join(sh.text_frame.text for s in p.slides for sh in s.shapes if sh.has_text_frame) + "\n".join(
-        c.text for s in p.slides for sh in s.shapes if sh.has_table for r in sh.table.rows for c in r.cells)
+    shapes = [sh for s in p.slides for sh in walk(s.shapes)]
+    return "\n".join(sh.text_frame.text for sh in shapes if sh.has_text_frame) + "\n".join(
+        c.text for sh in shapes if getattr(sh, "has_table", False) for r in sh.table.rows for c in r.cells)
 
 
 def check(path: Path, lo: bool) -> tuple[str, str]:
@@ -135,7 +164,26 @@ def check(path: Path, lo: bool) -> tuple[str, str]:
     out2 = s2.build_output()
     if not s2.validate(out2).ok or THEIRS.strip() not in plugin.textconv(out2, path.name):
         return "FAIL", "conflict resolution produced an invalid or wrong file"
-    return "ok", f"{len(s.notes)} auto-merged, {len(rep.checks)} checks, {len(s2.conflicts)} conflict(s) when editing the same paragraph"
+    # start and end of the same paragraph -> merged word by word
+    word_level = "n/a"
+    try:
+        o3, t3 = edit_ends(data, kind, "ours"), edit_ends(data, kind, "theirs")
+    except LookupError:
+        o3 = t3 = None
+    if o3 is not None:
+        s3 = plugin.merge(data, o3, t3, path.name, opts)
+        if s3.conflicts:
+            return "FAIL", f"edits at both ends of one paragraph conflicted: {s3.conflicts[0].description}"
+        out3 = s3.build_output()
+        rep3 = s3.validate(out3)
+        if not rep3.ok:
+            return "FAIL", "word-level merge: " + "; ".join(rep3.errors[:3])
+        lib3 = open_with_python_lib(out3, kind)
+        if "OURSWORD" not in lib3 or "THEIRSWORD" not in lib3:
+            return "FAIL", "word-level merge lost an edit"
+        word_level = "ok"
+    return "ok", (f"{len(s.notes)} auto-merged, {len(rep.checks)} checks, {len(s2.conflicts)} conflict(s) when editing "
+                  f"the same paragraph, word-level merge {word_level}")
 
 
 def main():

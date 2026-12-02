@@ -131,8 +131,8 @@ cd demo-repos/cell-conflicts && git merge feature && binarygit serve --repo .
 | Format | Diff | Merge |
 |---|---|---|
 | `.xlsx`, `.xlsm`, `.xltx`, `.xltm` | Full structural | Full three-way |
-| `.docx`, `.docm`, `.dotx` | Paragraphs, tables, headers/footers, footnotes, comments, formatting, styles, media | Paragraph-level three-way (tables cell by cell; styles, lists, notes merged by id; images carried over) |
-| `.pptx`, `.pptm`, `.potx` | Slides added / removed / moved, shape text, moved or resized shapes, speaker notes | Slide-, shape- and paragraph-level three-way (colliding new slide/shape ids renumbered) |
+| `.docx`, `.docm`, `.dotx` | Paragraphs, tables, headers/footers, footnotes, comments, formatting, styles, media | Paragraph- and word-level three-way (tables cell by cell; styles, lists, notes merged by id; images carried over) |
+| `.pptx`, `.pptm`, `.potx` | Slides added / removed / moved, shape text, moved or resized shapes, speaker notes | Slide-, shape-, paragraph- and word-level three-way (colliding new slide/shape ids renumbered, with animations and connectors) |
 | `.sqlite`, `.sqlite3`, `.db`, `.db3` | Schema and rows by primary key | Row- and cell-level three-way; schema objects by name |
 | `.json`, `.ipynb`, `.geojson` | Paths (`$.a.b[2]`) | Key- and item-level three-way, layout kept |
 | `.xml`, `.csproj`, `.props`, `.resx`, `.svg` … | Elements and attributes | Element-level three-way (items aligned by `Include`, `id`, `name` …) |

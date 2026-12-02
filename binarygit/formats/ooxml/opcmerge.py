@@ -367,7 +367,7 @@ class OpcMerger:
             rels[new] = rel
             return new
 
-        extra = tm.p.make_write_hook()
+        extra = tm.p.make_write_hook(tm.result_root(), lambda node: id(node) in p.origin_t)
 
         def hook(node: XNode, attrs: dict) -> dict:
             if extra is not None:
