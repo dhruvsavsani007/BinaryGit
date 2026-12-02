@@ -1,5 +1,7 @@
 """Phase 4 (#16): workbook lint and the pre-commit hook."""
 
+import re
+
 import factory
 from binarygit.cli import main
 from binarygit.services.lint import lint_workbook
@@ -27,7 +29,8 @@ def test_broken_reference_and_error_values():
 def test_formula_with_cached_error_result():
     def poison(data):
         def fn(parts):
-            x = parts["xl/worksheets/sheet2.xml"].decode()          # Summary: B1 =Sales!D12
+            # Summary: B1 =Sales!D12 (openpyxl writes <v /> or <v/> depending on lxml)
+            x = re.sub(r"<v\s*/>|<v></v>", "<v />", parts["xl/worksheets/sheet2.xml"].decode())
             x = x.replace("<f>Sales!D12</f><v />", '<f>Sales!D12</f><v>#REF!</v>').replace(
                 '<c r="B1"><f>', '<c r="B1" t="e"><f>', 1)
             parts["xl/worksheets/sheet2.xml"] = x.encode()

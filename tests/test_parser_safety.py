@@ -1,4 +1,5 @@
 import io
+import re
 import zipfile
 
 import pytest
@@ -33,7 +34,8 @@ def test_shared_formulas_are_expanded():
     xlsx = factory.simple()
 
     def fn(parts):
-        x = parts["xl/worksheets/sheet1.xml"].decode()
+        # openpyxl writes <v />, <v/> or <v></v> depending on whether lxml is installed
+        x = re.sub(r"<v\s*/>|<v></v>", "<v />", parts["xl/worksheets/sheet1.xml"].decode())
         x = x.replace('<c r="C1"><f>SUM(A1:A5)</f><v /></c>',
                       '<c r="C1"><f t="shared" ref="C1:C3" si="0">A1*2</f><v>2</v></c>')
         x = x.replace('<c r="B2" t="n"><v>20</v></c>',
