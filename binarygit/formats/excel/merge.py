@@ -38,6 +38,7 @@ from binarygit.core.model import (CHOICE_BASE, CHOICE_MANUAL, CHOICE_OURS, CHOIC
                                   MergeNote, MergeSession, ValidationReport)
 from binarygit.core.opc import Package, build_rels, parse_rels
 from binarygit.core.xmlutil import canon, parse_xml
+from binarygit.formats.excel import anchors
 from binarygit.formats.excel import formula as fx
 from binarygit.formats.excel.align import AxisMap, align_sheets
 from binarygit.formats.excel.space import SheetSpace, combine_axis
@@ -1274,6 +1275,168 @@ class ExcelMergeSession(MergeSession):
                       "ranges moved with inserted/deleted rows and columns")
         return True
 
+    # -- objects anchored to cells (drawings, charts, comments) ----------------
+    _OWNED_TYPES = {"drawing": "drawing", "comments": "comments", "vmlDrawing": "vml",
+                    "threadedComment": "comments"}
+
+    def _part_movers(self) -> dict:
+        """{part path: fn(side, data) -> data in output coordinates} for parts
+        whose cell coordinates move when rows/columns are inserted or deleted
+        (or whose formulas name a renamed sheet)."""
+        if self.base_missing:
+            return {}
+        renamed = any(not self._proj_noop(s) for s in ("o", "t")) or any(
+            self.side_name(s, k) not in (None, self.out_name(k)) for s in ("b", "o", "t") for k in self.side_sheet[s])
+        if not self.space and not renamed:
+            return {}
+        movers: dict = {}
+        owners: dict[str, dict[str, str]] = {}
+        kinds: dict[str, str] = {}
+        for side in ("b", "o", "t"):
+            for key, sh in self.side_sheet[side].items():
+                if not sh.rels or not sh.part:
+                    continue
+                for r in parse_rels(sh.rels, "sheet rels"):
+                    kind = self._OWNED_TYPES.get(r.type.rsplit("/", 1)[-1])
+                    if kind is None or r.mode == "External":
+                        continue
+                    try:
+                        target = Package.resolve(sh.part, r.target)
+                    except Exception:  # noqa: BLE001
+                        continue
+                    owners.setdefault(target, {})[side] = key
+                    kinds[target] = kind
+        for p, own in owners.items():
+            keys = set(own.values())
+            if len(keys) != 1:
+                continue          # the part moved between sheets: leave it to the byte-level merge
+            sp = self.space.get(keys.pop())
+            if sp is None:
+                continue
+            fn = {"drawing": anchors.move_drawing, "comments": anchors.move_comments, "vml": anchors.move_vml}[kinds[p]]
+            movers[p] = lambda side, data, sp=sp, fn=fn: fn(data, sp.to_out(side))
+        any_key = next(iter(self.sheets), None)
+        if any_key is not None:
+            for p in set(self.b.opaque_parts) | set(self.o.opaque_parts) | set(self.t.opaque_parts):
+                low = p.lower()
+                if "/charts/" in low and low.endswith(".xml") and "/_rels/" not in low and "/charts/chart" in low:
+                    movers[p] = lambda side, data, k=any_key: anchors.move_chart(
+                        data, lambda f, side=side: self.to_output(f, side, k) or f)
+        return movers
+
+    def _sheet_rel_targets(self, side: str, key: str, kind: str) -> str | None:
+        sh = self.side_sheet[side].get(key)
+        if sh is None or not sh.rels or not sh.part:
+            return None
+        for r in parse_rels(sh.rels, "sheet rels"):
+            if r.mode != "External" and r.type.endswith("/" + kind):
+                try:
+                    return Package.resolve(sh.part, r.target)
+                except Exception:  # noqa: BLE001
+                    return None
+        return None
+
+    def _merge_notes(self) -> set[str]:
+        """Cell notes of sheets that have them on both branches, merged note
+        by note (see comments.py).  Returns the part paths handled."""
+        from binarygit.formats.excel import comments as notes_mod
+        handled: set[str] = set()
+        if self.base_missing:
+            return handled
+        for key in self.side_sheet["o"]:
+            cp = {s: self._sheet_rel_targets(s, key, "comments") for s in ("b", "o", "t")}
+            if not cp["o"] or not cp["t"]:
+                continue
+            vp = {s: self._sheet_rel_targets(s, key, "vmlDrawing") for s in ("b", "o", "t")}
+            pkgs = {"b": self.b.package, "o": self.o.package, "t": self.t.package}
+            sp = self.space.get(key)
+            try:
+                sets = {}
+                for s in ("b", "o", "t"):
+                    c = pkgs[s].get(cp[s]) if cp[s] else None
+                    v = pkgs[s].get(vp[s]) if vp[s] else None
+                    if sp is not None:
+                        c = anchors.move_comments(c, sp.to_out(s)) if c else c
+                        v = anchors.move_vml(v, sp.to_out(s)) if v else v
+                    sets[s] = notes_mod.read(c, v, cp[s] or "comments")
+                choice, clashes = notes_mod.three_way(sets["b"], sets["o"], sets["t"])
+                ours_vml = pkgs["o"].get(vp["o"]) if vp["o"] else None
+                if sp is not None and ours_vml:
+                    ours_vml = anchors.move_vml(ours_vml, sp.to_out("o"))
+                new_c, new_v = notes_mod.build(sets, choice, ours_vml)
+            except Exception:  # noqa: BLE001 - unusual notes: leave them to the part-level merge
+                continue
+            name = self.out_name(key) or self.side_name("o", key) or key
+            n_t = sum(1 for r, w in choice.items() if w == "t")
+            if n_t:
+                self.note("t", f"{name}: {n_t} cell note(s) added, changed or removed by theirs", name)
+
+            def write(new_c=new_c, new_v=new_v, cp=cp, vp=vp):
+                if new_c != self.o.package.get(cp["o"]):
+                    self.parts[cp["o"]] = new_c
+                    self.part_origin[cp["o"]] = "o"
+                if vp["o"] and new_v is not None and new_v != self.o.package.get(vp["o"]):
+                    self.parts[vp["o"]] = new_v
+                    self.part_origin[vp["o"]] = "o"
+            write()
+            for ref in clashes:
+                c = self.conflict(category="comment", sheet=name, ref=ref,
+                                  description=f"The note on {name}!{ref} changed differently on both branches",
+                                  base=sets["b"].text(ref), ours=sets["o"].text(ref) or "(note removed)",
+                                  theirs=sets["t"].text(ref) or "(note removed)",
+                                  options=[CHOICE_OURS, CHOICE_THEIRS, CHOICE_BASE])
+
+                def apply(ch, mv, ref=ref, sets=sets, choice=choice, ours_vml=ours_vml, write=write):
+                    choice[ref] = {CHOICE_THEIRS: "t", CHOICE_BASE: "b"}.get(ch, "o")
+                    nc, nv = notes_mod.build(sets, choice, ours_vml)
+                    write(new_c=nc, new_v=nv)
+                c.apply = apply
+            handled |= {p for p in list(cp.values()) + list(vp.values()) if p}
+        return handled
+
+    def _merge_moved_part(self, p: str, move) -> bool:
+        """Three-way merge of a part after moving each version into output
+        coordinates.  Returns False when moving changes nothing (the plain
+        byte-level merge then applies)."""
+        pkgs = {"b": self.b.package, "o": self.o.package, "t": self.t.package}
+        data = {s: pkgs[s].get(p) for s in ("b", "o", "t")}
+        try:
+            moved = {s: (move(s, d) if d is not None else None) for s, d in data.items()}
+        except Exception:  # noqa: BLE001 - malformed part: byte-level merge reports it
+            return False
+        if moved == data:
+            return False
+        w = self._three(moved["b"], moved["o"], moved["t"])
+        kind = part_kind(p)
+        if w == "conflict":
+            c = self.conflict(category="part", ref=p,
+                              description=f"{kind.capitalize()} part '{p}' changed differently on both branches "
+                                          f"(it cannot be merged element by element)",
+                              base="present" if data["b"] else "absent",
+                              ours="modified" if data["o"] else "deleted",
+                              theirs="modified" if data["t"] else "deleted")
+
+            def apply(ch, mv, p=p):
+                side = "t" if ch == CHOICE_THEIRS else "o"
+                self.parts[p] = moved[side]
+                self.part_origin[p] = side
+            c.apply = apply
+            self.parts[p] = moved["o"]
+            self.part_origin[p] = "o"
+            return True
+        winner = "t" if w == "t" else "o"
+        new = moved[winner]
+        if new != data["o"]:
+            self.parts[p] = new
+            self.part_origin[p] = winner
+            if winner == "t":
+                self.note("t", f"{kind.capitalize()} part {p} " + ("removed" if new is None else
+                                                                   "added" if data["o"] is None else "updated")
+                          + " from theirs" + (", moved with inserted/deleted rows and columns" if new else ""))
+            else:
+                self.note("o", f"{kind.capitalize()} part {p}: moved with rows/columns inserted or deleted by theirs")
+        return True
+
     def _plan_part_renames(self, b: dict, o: dict, t: dict) -> set[str]:
         """Parts *added* on both branches at the same path with different
         content (typical: both add a chart -> both write chart1.xml).  Ours
@@ -1310,8 +1473,15 @@ class ExcelMergeSession(MergeSession):
                     self.renames[p] = new
                     handled.update({p, rp})
                     changed = True
+        movers = getattr(self, "_movers", {})
         for p, new in self.renames.items():
-            self.parts[new] = self.t.package.get(p)
+            data = self.t.package.get(p)
+            if p in movers and data is not None:
+                try:
+                    data = movers[p]("t", data)
+                except Exception:  # noqa: BLE001 - keep theirs' bytes
+                    pass
+            self.parts[new] = data
             self.part_origin[new] = "t"
             self.part_ct_src[new] = p
             rp = Package.rels_path(p)
@@ -1347,11 +1517,17 @@ class ExcelMergeSession(MergeSession):
 
     def _merge_parts(self):
         b, o, t = self.b.opaque_parts if not self.base_missing else {}, self.o.opaque_parts, self.t.opaque_parts
-        handled = self._plan_part_renames(b, o, t)
+        movers = self._movers = self._part_movers()
+        notes = self._merge_notes()
+        if notes:
+            b, o, t = ({k: v for k, v in d.items() if k not in notes} for d in (b, o, t))
+        handled = self._plan_part_renames(b, o, t) | notes
         for p in sorted(set(b) | set(o) | set(t)):
             if p in handled:
                 continue
             if "/tables/" in p.lower() and self._merge_table_part(p):
+                continue
+            if p in movers and self._merge_moved_part(p, movers[p]):
                 continue
             w = self._three(b.get(p), o.get(p), t.get(p))
             if w in ("same", "o"):

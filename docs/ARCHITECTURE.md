@@ -128,8 +128,15 @@ BinaryGit therefore:
    byte-identical. A naive re-serialisation would rename prefixes and break
    `mc:Ignorable`, which makes Excel report the file as corrupt.
 4. Merges every part it does not interpret (charts, drawings, media,
-   `vbaProject.bin`, pivots, themes, external links, comments) three-way at
-   the part level.
+   `vbaProject.bin`, pivots, themes, external links) three-way at the part
+   level. Parts that store cell coordinates are first moved into the output
+   coordinates (`excel/anchors.py`): drawing anchors (following `editAs`:
+   twoCell moves and resizes, oneCell moves, absolute stays), chart series
+   formulas (also follow sheet renames), and cell notes with their VML
+   shapes. So a chart added on one branch lands where the other branch's
+   inserted rows pushed its cells. Cell notes are merged note by note
+   (`excel/comments.py`); the same note changed differently on both branches
+   is a `comment` conflict.
 
 openpyxl is still used, but only to generate test fixtures and as an
 **independent second reader** during validation.
@@ -373,7 +380,7 @@ All of them share one idea: align, then diff3.
 | openpyxl-free writing | Only modelled sheet elements are merged at element level | Unmodelled sheet content (drawing anchors, page setup, x14 extensions) is merged as a whole per sheet ("skeleton"); both sides changed -> `sheet_objects` conflict. Hyperlinks and autofilters are modelled individually |
 | Part paths | Parts are matched by path | Parts *added* on both sides at the same path are kept as two parts (theirs renamed, references redirected). An existing part changed on both sides is a `part` conflict |
 | Tables | Table definitions merge as a whole | Ranges move with rows/columns inserted on either side; a table changed in other ways on both sides is a `part` conflict |
-| Structure | Rows/columns inserted at the *same* place on both sides | `structure` conflict for that sheet (choose a whole sheet) unless the insertions are identical. Drawing anchors (charts/images) do not move with rows inserted on the other side |
+| Structure | Rows/columns inserted at the *same* place on both sides | `structure` conflict for that sheet (choose a whole sheet) unless the insertions are identical. Objects anchored to cells move with the rows; a drawing changed on both branches is still a `part` conflict (not merged object by object), and pivot-cache source ranges are not moved |
 | Workbook relationships | External links, pivot caches, connections, VBA project relationships added by theirs | Reported as an `unsupported` conflict (keep ours or take theirs' whole file) |
 | Cached values | Formula results are not recalculated | `fullCalcOnLoad` makes Excel recalculate on open |
 | .xls / .xlsb | No safe binary writer | Value-only diff; merge refused (conflict) |
@@ -393,7 +400,7 @@ All of them share one idea: align, then diff3.
 | 7 | Git diff/merge drivers + installer | Done |
 | 8 | Tests (unit + real Git repositories), docs, packaging, demo repositories | Done |
 | 9 | Word, PowerPoint, JSON, XML, SQLite, Parquet plugins; cell history; installers and standalone builds | Done |
-| Next | Per-sheet parallelism; drawing anchors that move with rows inserted on the other branch; run-level Word merge; Parquet writer | Planned |
+| Next | Per-sheet parallelism; run-level Word merge; Parquet writer | Planned |
 
 ## 8. Writing a plugin
 
