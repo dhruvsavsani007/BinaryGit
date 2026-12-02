@@ -151,7 +151,8 @@ def test_parquet_diff_by_key_column():
     s = p.merge(a, b, a, "x.parquet")
     assert not s.conflicts and s.build_output() == b
     s = p.merge(a, b, pqb({"id": [7], "v": ["q"]}), "x.parquet")
-    assert len(s.conflicts) == 1
+    # theirs deleted rows that ours filled in a new column: row conflicts (phase 11 merges row by row)
+    assert s.conflicts and all(c.category == "row" for c in s.conflicts)
 
 
 def test_sqlite_merge_through_git(repo):

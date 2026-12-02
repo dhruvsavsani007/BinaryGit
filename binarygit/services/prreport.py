@@ -17,7 +17,7 @@ LABELS = {
     "csv": ("File", "Table", "Cell"), "word": ("Document", "Section", "Paragraph"),
     "powerpoint": ("Presentation", "Slide", "Shape"), "sqlite": ("Database", "Table", "Row"),
     "parquet": ("File", "Table", "Row"), "json": ("File", "", "Path"), "yaml": ("File", "", "Path"),
-    "toml": ("File", "", "Path"), "xml": ("File", "", "Element"),
+    "toml": ("File", "", "Path"), "xml": ("File", "", "Element"), "odf": ("Document", "Section", "Location"),
 }
 
 

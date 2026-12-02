@@ -7,6 +7,7 @@ import { Grid, type GridHandle, type GridRange } from "../components/Grid";
 import { VirtualList } from "../components/VirtualList";
 import { DocView } from "../components/DocView";
 import { CellHistoryPanel } from "../components/CellHistoryPanel";
+import { ImageView, type ImageViewData } from "../components/ImageView";
 import { CatBadge, Empty, ProgressBar, ValueView, Warnings } from "../components/common";
 
 interface Loc {
@@ -606,9 +607,9 @@ function DiffBody({ data, req, uploadName }: { data: FileDiff; req: DiffParams |
         <section className="card workbook-panel">
           <header className="card-head clickable" onClick={() => setShowWorkbook((v) => !v)}>
             <h2>
-              {showWorkbook ? "▾" : "▸"} {isDoc ? "File" : "Workbook"}{" "}
+              {showWorkbook ? "▾" : "▸"} {EXCEL_FORMATS.has(data.format) ? "Workbook" : "File"}{" "}
               <span className="muted">
-                ({workbookChanges.length} {isDoc ? "file" : "workbook"}-level change{workbookChanges.length === 1 ? "" : "s"})
+                ({workbookChanges.length} {EXCEL_FORMATS.has(data.format) ? "workbook" : "file"}-level change{workbookChanges.length === 1 ? "" : "s"})
               </span>
             </h2>
           </header>
@@ -737,6 +738,12 @@ function DiffBody({ data, req, uploadName }: { data: FileDiff; req: DiffParams |
                 });
                 setSelectedChange(hit?.id ?? null);
               }}
+            />
+          ) : data.view.kind === "image" ? (
+            <ImageView
+              view={data.view as unknown as ImageViewData}
+              oldLabel={req ? revLabel(req.old ?? "HEAD") : data.old_label}
+              newLabel={req ? revLabel(req.new ?? "WORKTREE") : data.new_label}
             />
           ) : (
             data.view.kind !== "grid" && (

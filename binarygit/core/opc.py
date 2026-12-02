@@ -73,7 +73,9 @@ class Package:
 
     # ---- loading ------------------------------------------------------
     @classmethod
-    def from_bytes(cls, data: bytes, name: str = "file") -> "Package":
+    def from_bytes(cls, data: bytes, name: str = "file", require_ct: bool = True) -> "Package":
+        """Read a ZIP package with all safety limits.  ``require_ct=False``
+        accepts ZIP formats other than Open XML (ODF has no [Content_Types].xml)."""
         kind = sniff(data)
         if kind == "cfb":
             if cfb_is_encrypted_ooxml(data):
@@ -88,10 +90,10 @@ class Package:
         except (zipfile.BadZipFile, ValueError) as exc:
             raise CorruptFileError(f"{name} is corrupt: {exc}") from exc
         with zf:
-            return cls._read_zip(zf, name)
+            return cls._read_zip(zf, name, require_ct)
 
     @classmethod
-    def _read_zip(cls, zf: zipfile.ZipFile, name: str) -> "Package":
+    def _read_zip(cls, zf: zipfile.ZipFile, name: str, require_ct: bool = True) -> "Package":
         infos = zf.infolist()
         if len(infos) > MAX_PARTS:
             raise UnsafeArchiveError(f"{name} contains too many entries ({len(infos)})")
@@ -125,7 +127,7 @@ class Package:
                 raise UnsafeArchiveError(f"Part {n} is larger than declared")
             parts[n] = blob
             order.append(n)
-        if CT_PART not in parts:
+        if require_ct and CT_PART not in parts:
             raise CorruptFileError(f"{name} is not an Open XML package ([Content_Types].xml missing)")
         return cls(parts, order)
 

@@ -70,7 +70,7 @@ only work on GitHub.
 ```bash
 cd frontend && npm run build && cd ..
 pip install pyinstaller && python tools/build_exe.py      # dist/binarygit/ and the .zip
-python tools/build_installer.py                          # needs Inno Setup 6 (ISCC.exe)
+python tools/build_installer.py                          # needs Inno Setup 6 or 7 (ISCC.exe)
 python -m build                                          # wheel + sdist
 python tools/make_icon.py                                # regenerate packaging/binarygit.ico
 ```

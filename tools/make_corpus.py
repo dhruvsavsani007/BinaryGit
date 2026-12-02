@@ -548,6 +548,11 @@ def main(argv=None) -> int:
                 data = convert_with_libreoffice((out / name).read_bytes(), soffice, suffix, target=LO_TARGET[suffix])
                 (out / f"lo_{name}").write_bytes(data)
                 written.append(f"lo_{name}")
+                # and as an OpenDocument file
+                odf = {".xlsx": "ods", ".docx": "odt", ".pptx": "odp"}[suffix]
+                oname = f"{Path(name).stem}.{odf}"
+                (out / oname).write_bytes(convert_with_libreoffice((out / name).read_bytes(), soffice, suffix, target=odf))
+                written.append(oname)
     print(f"{len(written)} files in {out}")
     return 0
 

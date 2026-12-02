@@ -327,5 +327,35 @@ finally:
     if dt.poll() is None:
         dt.kill()
 
+# Phase 11: image diff view (before / after / changed pixels)
+from PIL import Image as _PILImage  # noqa: E402
+
+img_old, img_new = SP / "img_old.png", SP / "img_new.png"
+_im = _PILImage.new("RGB", (120, 80), (30, 90, 200))
+_im.save(img_old)
+for _x in range(40, 60):
+    for _y in range(20, 30):
+        _im.putpixel((_x, _y), (250, 220, 0))
+_im.save(img_new)
+dt = subprocess.Popen([PY, "-m", "binarygit", "difftool", str(img_old), str(img_new), "logo.png", "--no-browser"],
+                      env=ENV, stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, text=True)
+try:
+    url = dt.stdout.readline().rsplit(" - ", 1)[-1].strip()
+    with sync_playwright() as pw:
+        b = pw.chromium.launch(channel="chrome", headless=True)
+        page = b.new_page(viewport={"width": 1400, "height": 1000})
+        page.goto(url)
+        page.locator(".imgv").wait_for(timeout=30000)
+        check("image diff opens on the changed pixels", page.get_by_alt_text("changed pixels").count() == 1)
+        check("image diff lists the changed area", page.get_by_text("200 pixel(s) changed").count() >= 1)
+        page.get_by_role("tab", name="Side by side").click()
+        check("image diff side by side shows both versions", page.locator(".imgv-pair img").count() == 2)
+        page.get_by_role("tab", name="Changed pixels").click()
+        page.screenshot(path=str(OUT / "12_image_diff.png"), full_page=False)
+        b.close()
+finally:
+    if dt.poll() is None:
+        dt.wait(timeout=30)
+
 print("SUMMARY", sum(ok for _, ok, _ in results), "/", len(results))
 sys.exit(0 if all(ok for _, ok, _ in results) else 1)

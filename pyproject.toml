@@ -22,6 +22,8 @@ parquet = ["pyarrow>=14"]
 # comment-preserving YAML / TOML merge (diffs work without them for TOML, and with PyYAML for YAML)
 yaml = ["ruamel.yaml>=0.18"]
 toml = ["tomlkit>=0.12"]
+# visual image diff
+image = ["pillow>=10"]
 # python-docx / python-pptx build test documents and independently re-read merged ones
 dev = ["pytest>=8", "httpx>=0.27", "python-docx>=1.1", "python-pptx>=1.0", "pyarrow>=14", "ruamel.yaml>=0.18",
        "tomlkit>=0.12", "pyyaml>=6"]

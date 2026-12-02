@@ -39,10 +39,11 @@ Uninstall it from *Settings → Apps*.
 
 **Standalone (no Python needed):** download `binarygit-<version>-<os>.zip` from
 the releases page, unzip it anywhere and put the `binarygit` folder on your
-PATH. Parquet files are compared as whole files in this build.
+PATH. It includes YAML/TOML and image support; Parquet files are compared as whole files in this build.
 
 **With Python 3.12+** (once published on PyPI): `pipx install binarygit`, or
-`pipx install "binarygit[legacy,parquet]"` for .xls/.xlsb and Parquet support.
+`pipx install "binarygit[legacy,parquet,yaml,toml,image]"` for .xls/.xlsb, Parquet, YAML/TOML merges and the
+image diff.
 
 **Per-user install from a checkout** (creates a private environment, adds a
 `binarygit` command; no administrator rights):
@@ -66,7 +67,7 @@ git clone <this repository> binarygit && cd binarygit
 python -m venv .venv
 .venv/Scripts/activate            # Windows (bash: source .venv/Scripts/activate)
 # source .venv/bin/activate       # macOS / Linux
-pip install -e ".[legacy,parquet,yaml,toml,dev]"   # legacy = .xls/.xlsb, parquet = pyarrow, yaml/toml = merge, dev = tests
+pip install -e ".[legacy,parquet,yaml,toml,image,dev]"   # legacy = .xls/.xlsb, parquet = pyarrow, yaml/toml = merge, image = Pillow, dev = tests
 
 # build the web UI (output goes to binarygit/server/static)
 cd frontend && npm install && npm run build && cd ..
@@ -77,7 +78,7 @@ cd frontend && npm install && npm run build && cd ..
 ```bash
 cd /path/to/your/repo
 binarygit install            # diff/merge drivers + .gitattributes for Excel, Word, PowerPoint
-# binarygit install --formats excel,word,powerpoint,sqlite,json   # choose formats (or: all)
+# binarygit install --formats excel,word,powerpoint,odf,sqlite,json   # choose formats (or: all)
 # binarygit install --global # ...or for every repository of this user
 
 git diff budget.xlsx         # readable, cell-level text diff
@@ -144,11 +145,13 @@ cd demo-repos/cell-conflicts && git merge feature && binarygit serve --repo .
 | `.xlsx`, `.xlsm`, `.xltx`, `.xltm` | Full structural | Full three-way |
 | `.docx`, `.docm`, `.dotx` | Paragraphs, tables, headers/footers, footnotes, comments, formatting, styles, media | Paragraph- and word-level three-way (tables cell by cell; styles, lists, notes merged by id; images carried over) |
 | `.pptx`, `.pptm`, `.potx` | Slides added / removed / moved, shape text, moved or resized shapes, speaker notes | Slide-, shape-, paragraph- and word-level three-way (colliding new slide/shape ids renumbered, with animations and connectors) |
+| `.odt`, `.ods`, `.odp` (LibreOffice) | Paragraphs, slides, sheet cells, pictures; LibreOffice's renumbered automatic styles are not reported | Paragraph-, cell- and element-level three-way; pictures as files |
 | `.sqlite`, `.sqlite3`, `.db`, `.db3` | Schema and rows by primary key | Row- and cell-level three-way; schema objects by name |
 | `.json`, `.ipynb`, `.geojson` | Paths (`$.a.b[2]`) | Key- and item-level three-way, layout kept |
 | `.yaml`, `.yml`, `.toml` (merge needs `binarygit[yaml]` / `binarygit[toml]`) | Paths, with line numbers | Key- and item-level three-way; comments, quoting and every untouched line of ours kept |
 | `.xml`, `.csproj`, `.props`, `.resx`, `.svg` … | Elements and attributes | Element-level three-way (items aligned by `Include`, `id`, `name` …) |
-| `.parquet` (needs `pyarrow`) | Schema and rows (by key column) | One side, or choose |
+| `.parquet` (needs `pyarrow`) | Schema and rows (by key column) | Row- and cell-level three-way by key column (schema change on one side applied); without a key column, one side or choose |
+| `.png`, `.jpg`, `.gif`, `.bmp`, `.webp`, `.tif` (needs Pillow) | Size, format, colour mode, changed pixels (count, area) shown before / after / highlighted | One side, or choose |
 | `.csv`, `.tsv` | Cell-level with row alignment | Cell-level three-way |
 | `.xls`, `.xlsb` | Values (via xlrd / pyxlsb) | Refused (reported as conflict) |
 | Anything else | Size/hash | Only when one side is unchanged |
@@ -183,5 +186,5 @@ python tools/corpus_sqlite.py [--strict] <folder-of-databases>
 python tools/ui_check.py      # browser checks of the GUI (Playwright)
 cd frontend && npm run dev    # GUI dev server (proxies /api to binarygit serve on :8765)
 pip install pyinstaller && python tools/build_exe.py   # standalone build in dist/
-python tools/build_installer.py                        # Windows installer (needs Inno Setup 6)
+python tools/build_installer.py                        # Windows installer (needs Inno Setup 6 or 7)
 ```

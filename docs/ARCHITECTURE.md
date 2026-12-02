@@ -61,7 +61,10 @@ binarygit/
     json_plugin.py           JSON: value merge, layout-preserving writer
     xml_plugin.py            generic XML diff/merge
     sqlite_plugin.py         SQLite: schema/row diff, row-level merge replayed on ours
-    parquet_plugin.py        Parquet (pyarrow): schema/row diff, side choice on merge
+    parquet_plugin.py        Parquet (pyarrow): schema/row diff, keyed row/cell merge, rewrite with ours' settings
+    yamltoml.py              YAML / TOML: JSON-engine merge applied to ours' round-trip document, untouched lines kept
+    odf.py                   OpenDocument (.odt/.ods/.odp): automatic styles renamed by content, tree merge
+    image_plugin.py          images (Pillow): size/format/mode and changed-pixel diff, side choice on merge
     tablediff.py             keyed-table diff + grid payload (SQLite, Parquet)
     grid.py                  generic value-grid diff/merge (CSV, legacy readers)
     csv_plugin.py            CSV/TSV: diff + cell-level merge
@@ -388,7 +391,10 @@ All of them share one idea: align, then diff3.
 | PowerPoint | Animations (`p:timing`) are merged as a whole | Animations changed on both branches of the same slide conflict. When a shape theirs added gets a new id, theirs' animation targets, build steps and connector ends follow it |
 | JSON / XML | Merged files are re-serialised | JSON keeps the first indentation unit (mixed indentation is normalised); XML attributes are written with double quotes |
 | SQLite | Up to 2 million rows; no common ancestor → no row merge | Bigger databases are compared as whole files; without a base the merge is refused |
-| Parquet | No writer | Diff only; a merge takes one side or asks |
+| Parquet | Rows need a key column; up to 500,000 rows | Without a key column (or with different schema changes on both sides) a merge takes one side or asks. The merged file is rewritten (ours' codec, row-group size and schema metadata), so its bytes differ from both sides |
+| YAML / TOML | Round-trip libraries are optional extras | Without `ruamel.yaml` / `tomlkit` the merge is refused (diffs still work). Anchors and aliases are merged as plain values; a key renamed on one side is a removal plus an addition |
+| LibreOffice | Paragraphs and cells are merge units; embedded objects are merged as XML trees | Two edits to the same paragraph conflict (no word-level merge yet); spreadsheet rows inserted on both sides near each other may conflict, there is no row alignment like Excel's |
+| Images | Pixels are not merged | A merge takes the changed side or asks; animated images are compared by their first frame |
 | openpyxl-free writing | Only modelled sheet elements are merged at element level | Unmodelled sheet content (drawing anchors, page setup, x14 extensions) is merged as a whole per sheet ("skeleton"); both sides changed -> `sheet_objects` conflict. Hyperlinks and autofilters are modelled individually |
 | Part paths | Parts are matched by path | Parts *added* on both sides at the same path are kept as two parts (theirs renamed, references redirected). An existing part changed on both sides is a `part` conflict |
 | Tables | Table definitions merge column by column (`excel/tables.py`) | Ranges move with rows/columns inserted on either side and are merged corner by corner (extended on one branch, widened on the other: both). Columns added at the same place on both branches, or two columns with the same name, are a `part` conflict |
@@ -412,7 +418,10 @@ All of them share one idea: align, then diff3.
 | 7 | Git diff/merge drivers + installer | Done |
 | 8 | Tests (unit + real Git repositories), docs, packaging, demo repositories | Done |
 | 9 | Word, PowerPoint, JSON, XML, SQLite, Parquet plugins; cell history; installers and standalone builds | Done |
-| Next | Parquet writer. Parsing sheets in worker processes was measured and rejected: rebuilding the parsed cells in the main process costs half as much as parsing them, so three versions of one sheet would gain under 10% | Planned |
+| 10 | Generated corpus in CI; charts, images and notes that move with rows; word-level Word/PowerPoint paragraph merge; table merge by column; git mergetool / difftool; checks and PR reports for every format; lazy sheet parsing and faster cell history | Done |
+| 11 | Windows installer (Inno Setup), code signing and PyPI publishing in the release workflow | Done |
+| 12 | YAML / TOML, LibreOffice formats, Parquet row merge, image diff | Done |
+| Next | Word-level merge for LibreOffice paragraphs; row alignment for .ods. Parsing sheets in worker processes was measured and rejected: rebuilding the parsed cells in the main process costs half as much as parsing them, so three versions of one sheet would gain under 10% | Planned |
 
 ## 8. Writing a plugin
 

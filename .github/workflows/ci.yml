@@ -73,6 +73,9 @@ jobs:
         run: python tools/corpus_sqlite.py --strict corpus-out
       - name: YAML and TOML
         run: python tools/corpus_text.py --strict corpus-out
+      - name: OpenDocument (LibreOffice saves both sides)
+        if: matrix.os == 'ubuntu-latest'
+        run: python tools/corpus_odf.py --resave --libreoffice corpus-out
       - name: Keep the report
         if: failure()
         uses: actions/upload-artifact@v4
