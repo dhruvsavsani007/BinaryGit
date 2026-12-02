@@ -203,6 +203,12 @@ def log(repo: str | None = None, path: str | None = None, limit: int = 100, rev:
     return [c.to_dict() for c in r.log(path, rev=rev, limit=min(limit, 1000))]
 
 
+@app.get("/api/history/cell")
+def history_cell(path: str, sheet: str, ref: str, repo: str | None = None, start: str = "WORKTREE", limit: int = 25):
+    from binarygit.services.cellhistory import cell_history
+    return cell_history(repo_of(repo), path, sheet, ref, start, limit)
+
+
 @app.get("/api/repo/compare")
 def compare(a: str, b: str = "WORKTREE", repo: str | None = None):
     return workspace.compare_revisions(repo_of(repo), a, b)

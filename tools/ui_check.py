@@ -164,5 +164,142 @@ try:
 finally:
     srv.terminate()
 
+# phase 5: Word / PowerPoint / JSON / SQLite views, cell history, "keep both" option
+import json as _json  # noqa: E402
+import sqlite3  # noqa: E402
+
+import docx  # noqa: E402
+import pptx  # noqa: E402
+
+frepo = DEMO / "formats"
+frepo.mkdir()
+git(frepo, "init", "-q", "-b", "main")
+for k, v in (("user.name", "UI"), ("user.email", "ui@example.invalid"), ("commit.gpgsign", "false"), ("core.autocrlf", "false")):
+    git(frepo, "config", k, v)
+subprocess.run([PY, "-m", "binarygit", "install", "--repo", str(frepo), "--formats", "excel,word,powerpoint,sqlite,json"],
+               check=True, capture_output=True, env=ENV)
+
+
+def save_doc(paras):
+    d = docx.Document()
+    for p in paras:
+        d.add_paragraph(p)
+    d.save(frepo / "report.docx")
+
+
+def save_deck(slides):
+    p = pptx.Presentation()
+    for title, body in slides:
+        s = p.slides.add_slide(p.slide_layouts[1])
+        s.shapes.title.text = title
+        s.placeholders[1].text = body
+    p.save(frepo / "deck.pptx")
+
+
+def save_db(stmts):
+    (frepo / "app.sqlite").unlink(missing_ok=True)
+    c = sqlite3.connect(frepo / "app.sqlite")
+    c.executescript("CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT, age INT);" + stmts)
+    c.commit()
+    c.close()
+
+
+def save_book(value):
+    wb = openpyxl.Workbook()
+    wb.active.title = "Data"
+    for i in range(1, 6):
+        wb.active.cell(i, 1, f"r{i}")
+        wb.active.cell(i, 2, i)
+    wb.active["B3"] = value
+    wb.save(frepo / "book.xlsx")
+
+
+save_doc(["Quarterly report", "Revenue grew by five percent.", "Costs were flat.", "Outlook is stable."])
+save_deck([("Overview", "Three things"), ("Details", "Numbers"), ("Next steps", "Plan")])
+(frepo / "config.json").write_text(_json.dumps({"name": "app", "tags": ["a", "b"], "limits": {"max": 10}}, indent=2) + "\n")
+save_db("INSERT INTO users VALUES (1,'ann',30),(2,'bob',40),(3,'cy',50);")
+save_book(3)
+git(frepo, "add", "-A")
+git(frepo, "commit", "-q", "-m", "base")
+save_book(30)
+git(frepo, "commit", "-q", "-am", "B3 to 30")
+# working-tree changes for the diff views
+save_doc(["Quarterly report", "Revenue grew by seven percent.", "Outlook is stable.", "New closing remarks."])
+save_deck([("Overview", "Three things"), ("Details", "Numbers changed"), ("Next steps", "Plan"), ("Questions", "")])
+(frepo / "config.json").write_text(_json.dumps({"name": "app", "tags": ["a", "b", "c"], "limits": {"max": 20}}, indent=2) + "\n")
+save_db("INSERT INTO users VALUES (1,'Ann',30),(3,'cy',51),(4,'dee',20);")
+save_book(300)
+
+srv = start(frepo)
+try:
+    with sync_playwright() as pw:
+        b = pw.chromium.launch(channel="chrome", headless=True)
+        page = b.new_page(viewport={"width": 1500, "height": 1000})
+        page.goto(f"http://127.0.0.1:{PORT}/#/diff?path=report.docx&old=HEAD&new=WORKTREE")
+        page.locator(".docview").wait_for(timeout=30000)
+        check("Word diff uses the document view", page.locator(".docview-prose").count() == 1)
+        check("Word: changed words highlighted", page.locator("mark.seg-add").count() >= 1,
+              f"{page.locator('mark.seg-add').count()} highlights")
+        check("Word: added and removed paragraphs", page.locator(".doc-cell.doc-add").count() >= 1 and page.locator(".doc-cell.doc-del").count() >= 1)
+        page.locator(".cl-row").nth(1).click()
+        time.sleep(0.5)
+        check("clicking a change selects its paragraph", page.locator(".doc-row.sel").count() == 1)
+        page.screenshot(path=str(OUT / "6_word_diff.png"), full_page=False)
+
+        page.goto(f"http://127.0.0.1:{PORT}/#/diff?path=deck.pptx&old=HEAD&new=WORKTREE")
+        page.locator(".docview").wait_for(timeout=30000)
+        tabs = page.locator(".sheet-tab")
+        check("PowerPoint: one tab per slide", tabs.count() == 4, f"{tabs.count()} tabs")
+        check("PowerPoint: added slide marked", page.locator(".sheet-tab.st-added").count() == 1)
+        page.screenshot(path=str(OUT / "7_pptx_diff.png"), full_page=False)
+
+        page.goto(f"http://127.0.0.1:{PORT}/#/diff?path=config.json&old=HEAD&new=WORKTREE")
+        page.locator(".docview-code").wait_for(timeout=30000)
+        check("JSON diff shows code view with changes", page.locator(".doc-row.doc-modified, .doc-row.doc-added").count() >= 2)
+
+        page.goto(f"http://127.0.0.1:{PORT}/#/diff?path=app.sqlite&old=HEAD&new=WORKTREE")
+        page.locator(".g-cell").first.wait_for(timeout=30000)
+        check("SQLite diff shows the table as a grid", page.get_by_role("tab", name="users").count() == 1)
+        check("SQLite: changed cells highlighted", page.locator(".g-cell.hl-modified").count() >= 2)
+        page.screenshot(path=str(OUT / "8_sqlite_diff.png"), full_page=False)
+
+        page.goto(f"http://127.0.0.1:{PORT}/#/diff?path=book.xlsx&old=HEAD&new=WORKTREE")
+        page.locator(".g-cell").first.wait_for(timeout=30000)
+        page.locator(".cl-row").first.click()
+        page.get_by_role("button", name="History of B3").click()
+        page.locator(".ch-item").first.wait_for(timeout=30000)
+        items = page.locator(".ch-item")
+        check("cell history lists every version", items.count() == 3, f"{items.count()} entries")
+        page.screenshot(path=str(OUT / "9_cell_history.png"), full_page=False)
+        b.close()
+finally:
+    srv.terminate()
+
+# a JSON conflict where both branches insert at the same place: "keep both" buttons
+git(frepo, "checkout", "-q", "--", ".")
+git(frepo, "checkout", "-q", "-b", "feature")
+(frepo / "config.json").write_text(_json.dumps({"name": "app", "tags": ["a", "x", "b"], "limits": {"max": 10}}, indent=2) + "\n")
+git(frepo, "commit", "-q", "-am", "feature tag")
+git(frepo, "checkout", "-q", "main")
+(frepo / "config.json").write_text(_json.dumps({"name": "app", "tags": ["a", "y", "b"], "limits": {"max": 10}}, indent=2) + "\n")
+git(frepo, "commit", "-q", "-am", "main tag")
+git(frepo, "merge", "--no-edit", "feature")
+srv = start(frepo)
+try:
+    with sync_playwright() as pw:
+        b = pw.chromium.launch(channel="chrome", headless=True)
+        page = b.new_page(viewport={"width": 1500, "height": 1000})
+        page.goto(f"http://127.0.0.1:{PORT}/#/merge?path=config.json")
+        page.locator(".conflict").first.wait_for(timeout=30000)
+        btn = page.get_by_role("button", name="Keep both (ours first)")
+        check("JSON conflict offers 'Keep both'", btn.count() == 1)
+        btn.click()
+        page.locator(".res-badge.res-both").wait_for(timeout=15000)
+        check("'Keep both' resolves the conflict", page.locator(".res-badge.res-both").count() == 1)
+        page.screenshot(path=str(OUT / "10_keep_both.png"), full_page=False)
+        b.close()
+finally:
+    srv.terminate()
+
 print("SUMMARY", sum(ok for _, ok, _ in results), "/", len(results))
 sys.exit(0 if all(ok for _, ok, _ in results) else 1)

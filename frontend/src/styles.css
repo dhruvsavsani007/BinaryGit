@@ -1970,3 +1970,186 @@ legend {
   flex: 1;
   min-width: 0;
 }
+
+/* document view (JSON / XML / Word / PowerPoint) */
+.docview {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+}
+.doc-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+.doc-table col.doc-ln {
+  width: 3.5em;
+}
+.doc-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--panel-2);
+  text-align: left;
+  font-weight: 600;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+}
+.doc-table td {
+  padding: 3px 8px;
+  vertical-align: top;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 50%, transparent);
+}
+.doc-table td.doc-ln {
+  text-align: right;
+  font-size: 11px;
+  user-select: none;
+}
+.doc-cell {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.docview-code .doc-cell {
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Consolas, monospace);
+  font-size: 12px;
+}
+.docview-prose .doc-cell,
+.docview-slides .doc-cell {
+  font-size: 13px;
+  line-height: 1.45;
+}
+.doc-row {
+  cursor: pointer;
+}
+.doc-row.sel td {
+  box-shadow: inset 0 2px 0 var(--sel), inset 0 -2px 0 var(--sel);
+}
+.doc-cell.doc-add {
+  background: var(--c-added);
+}
+.doc-cell.doc-del {
+  background: var(--c-deleted);
+}
+.doc-cell.doc-mod {
+  background: color-mix(in srgb, var(--c-modified) 45%, var(--panel));
+}
+.doc-fmt .doc-cell.doc-mod {
+  background: color-mix(in srgb, var(--c-format) 55%, var(--panel));
+}
+.doc-cell.doc-none {
+  background: repeating-linear-gradient(45deg, var(--gutter-a), var(--gutter-a) 3px, var(--gutter-b) 3px, var(--gutter-b) 6px);
+}
+.doc-cell mark.seg-add {
+  background: color-mix(in srgb, var(--c-added-strong) 35%, transparent);
+  color: inherit;
+  border-radius: 2px;
+}
+.doc-cell mark.seg-del {
+  background: color-mix(in srgb, var(--c-deleted-strong) 35%, transparent);
+  color: inherit;
+  text-decoration: line-through;
+  border-radius: 2px;
+}
+.doc-skip td {
+  text-align: center;
+  color: var(--muted);
+  font-size: 12px;
+  background: var(--panel-2);
+  padding: 2px;
+}
+.doc-tag {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 0 5px;
+  border-radius: 3px;
+  font-size: 10.5px;
+  color: var(--muted);
+  border: 1px solid var(--border-strong);
+  font-family: inherit;
+  white-space: nowrap;
+}
+.doc-tag-fmt {
+  color: var(--c-format-strong);
+  border-color: var(--c-format-strong);
+}
+.doc-empty {
+  padding: 16px;
+  text-align: center;
+}
+
+/* cell history (details panel) */
+.detail-history {
+  margin: 8px 0;
+}
+.cell-history {
+  margin-top: 8px;
+}
+.ch-list {
+  list-style: none;
+  margin: 0;
+  padding: 0 0 0 10px;
+  border-left: 2px solid var(--border-strong);
+}
+.ch-item {
+  position: relative;
+  padding: 4px 0 8px 8px;
+}
+.ch-item::before {
+  content: "";
+  position: absolute;
+  left: -16px;
+  top: 9px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--panel);
+  border: 2px solid var(--border-strong);
+}
+.ch-changed::before {
+  border-color: var(--c-modified-strong);
+}
+.ch-created::before {
+  border-color: var(--c-added-strong);
+}
+.ch-cleared::before {
+  border-color: var(--c-deleted-strong);
+}
+.ch-head {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  flex-wrap: wrap;
+}
+.ch-kind {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+.ch-kind-changed {
+  color: var(--c-modified-strong);
+}
+.ch-kind-created {
+  color: var(--c-added-strong);
+}
+.ch-kind-cleared {
+  color: var(--c-deleted-strong);
+}
+.ch-kind-moved,
+.ch-kind-present,
+.ch-kind-empty {
+  color: var(--muted);
+}
+.ch-subject {
+  margin: 1px 0 2px;
+}
+.ch-value {
+  word-break: break-word;
+}
+/* give the cell history room while it is open */
+.details:has(.cell-history) {
+  max-height: 72%;
+}

@@ -156,6 +156,37 @@ def cmd_log(a) -> int:
     return 0
 
 
+def cmd_cell_history(a) -> int:
+    from binarygit.services.cellhistory import cell_history
+    from binarygit.services.workspace import open_repo
+    sheet, sep, ref = a.cell.rpartition("!")
+    if not sep or not sheet:
+        print("binarygit: the cell must look like Sheet!A1", file=sys.stderr)
+        return 2
+    if sheet.startswith("'") and sheet.endswith("'"):
+        sheet = sheet[1:-1].replace("''", "'")
+    h = cell_history(open_repo(a.repo), a.path, sheet, ref, a.rev, a.limit)
+    if a.json:
+        _out(json.dumps(h, indent=2, default=str))
+        return 0
+    for e in h["entries"]:
+        cm = e["commit"]
+        when = f"{cm['short']} {cm['date'][:10]} {cm['author']:<16}" if cm else f"{e['version']:<36}"
+        val = e["formula"] or ("(empty)" if e["value"] is None else repr(e["value"]))
+        extra = ""
+        if e.get("before"):
+            b = e["before"]
+            extra = f"   was {b['formula'] or ('(empty)' if b['value'] is None else repr(b['value']))}"
+        if e.get("moved_from"):
+            extra += f"   (was at {e['moved_from']})"
+        if e.get("note"):
+            extra += f"   [{e['note']}]"
+        _out(f"{when} {e['kind']:<8} {e['sheet']}!{e['ref']} = {val}{extra}" + (f"  - {cm['subject']}" if cm else ""))
+    if not h["complete"]:
+        _out(f"(stopped after {h['limit']} commits; use -n for more)")
+    return 0
+
+
 def cmd_merge(a) -> int:
     from binarygit.core.registry import find_plugin
     from binarygit.git.driver import atomic_write
@@ -262,8 +293,9 @@ def cmd_resolve(a) -> int:
 
 def cmd_install(a) -> int:
     from binarygit.git.install import default_command, install
+    formats = [f.strip().lower() for f in a.formats.split(",") if f.strip()]
     for line in install("global" if a.glob else "local", a.repo, a.command, not a.no_attributes,
-                        a.pattern or None):
+                        a.pattern or None, formats=formats):
         _out(line)
     if a.hook:
         from binarygit.services.lint import install_hook
@@ -317,7 +349,7 @@ def cmd_check(a) -> int:
     _out("plugins:")
     for p in plugins():
         i = p.info()
-        _out(f"  {i['name']:<8} {i['label']:<32} {' '.join(i['extensions'])}  merge={'yes' if i['merge'] else 'no'}")
+        _out(f"  {i['name']:<10} {i['label']:<32} {' '.join(i['extensions'])}  merge={'yes' if i['merge'] else 'no'}")
     return 0
 
 
@@ -371,6 +403,15 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("-n", "--limit", type=int, default=50)
     s.set_defaults(fn=cmd_log)
 
+    s = sub.add_parser("cell-history", help="history of one worksheet cell (follows inserted rows, renames)")
+    s.add_argument("path", help="workbook path inside the repository")
+    s.add_argument("cell", help="Sheet!A1 (quote sheet names with spaces: 'My Sheet'!B4)")
+    s.add_argument("--repo", default=".")
+    s.add_argument("--rev", default="WORKTREE", help="start version (default: the working tree)")
+    s.add_argument("-n", "--limit", type=int, default=25, help="commits to look at")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_cell_history)
+
     s = sub.add_parser("merge", help="three-way merge of files on disk")
     s.add_argument("base")
     s.add_argument("ours")
@@ -402,7 +443,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--repo", default=None)
     s.add_argument("--command", help="command git should run (default: this interpreter -m binarygit)")
     s.add_argument("--no-attributes", action="store_true", help="do not edit .gitattributes")
-    s.add_argument("--pattern", action="append", help="file pattern (repeatable)")
+    s.add_argument("--pattern", action="append", help="file pattern (repeatable; overrides --formats)")
+    s.add_argument("--formats", default="excel,word,powerpoint",
+                   help="comma-separated: excel, word, powerpoint, sqlite, parquet, csv, json, xml, or all "
+                        "(csv/json/xml get the merge driver only and keep Git's line diff)")
     s.add_argument("--hook", action="store_true", help="also install a pre-commit hook running 'binarygit lint --staged'")
     s.add_argument("--force", action="store_true", help="replace an existing non-binarygit pre-commit hook")
     s.set_defaults(fn=cmd_install)
@@ -450,6 +494,11 @@ def main(argv: list[str] | None = None) -> int:
             sys.stdout.reconfigure(encoding="utf-8", errors="replace")
         except Exception:  # noqa: BLE001
             pass
+    raw = sys.argv[1:] if argv is None else argv
+    if raw[:1] == ["_pick-folder"]:          # internal: native folder dialog (standalone builds)
+        from binarygit.services.dialogs import run_dialog_script
+        run_dialog_script(raw[1:])
+        return 0
     args = build_parser().parse_args(argv)
     try:
         return int(args.fn(args) or 0)

@@ -15,6 +15,8 @@ const cache: { repo: string | null; list: { merge: MergeState | null; files: Con
 };
 
 const CELL_CATEGORIES = new Set(["cell_value", "formula", "format"]);
+/** Option names that need a friendlier button label (structured formats). */
+const OPTION_LABELS: Record<string, string> = { both: "Keep both (ours first)", both_theirs_first: "Keep both (theirs first)" };
 const GROUP_PAGE = 100;
 
 export function MergeView() {
@@ -771,7 +773,7 @@ function ConflictCard({
             </button>
           ) : (
             <button key={o} className={cls("btn-sm", c.resolution === o && "btn-chosen")} disabled={busy} onClick={() => void choose(o)}>
-              Use {o}
+              {OPTION_LABELS[o] ?? `Use ${o}`}
             </button>
           ),
         )}

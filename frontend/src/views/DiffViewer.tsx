@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, downloadBlob, errMsg, loadDiff, type DiffParams, type JobProgress } from "../api";
 import { useApp } from "../store";
-import { CATEGORIES, type Category, type Change, type FileDiff, type ViewCell, type ViewSheet } from "../types";
+import { CATEGORIES, type Category, type Change, type DocSection, type FileDiff, type ViewCell, type ViewSheet } from "../types";
 import { a1, CATEGORY_PRIORITY, cellText, cls, colNumber, isCellRef, parseRef, revLabel, scalarText, shortJson } from "../util";
 import { Grid, type GridHandle, type GridRange } from "../components/Grid";
 import { VirtualList } from "../components/VirtualList";
+import { DocView } from "../components/DocView";
+import { CellHistoryPanel } from "../components/CellHistoryPanel";
 import { CatBadge, Empty, ProgressBar, ValueView, Warnings } from "../components/common";
 
 interface Loc {
@@ -76,6 +78,14 @@ function locate(ch: Change, sheets: ViewSheet[], indexes: SheetIndex[], sheetByN
     }
   }
   return { sheet: si, r: -1, c: -1 };
+}
+
+/** Locate a change in a document view (section + aligned row). */
+function docLocate(ch: Change, secByName: Map<string, number>): Loc | null {
+  const name = typeof ch.detail.section === "string" ? ch.detail.section : ch.sheet;
+  const si = name ? secByName.get(name) : undefined;
+  if (si === undefined) return null;
+  return { sheet: si, r: typeof ch.detail.row === "number" ? ch.detail.row : -1, c: 0 };
 }
 
 const RANGE_KINDS = new Set(["conditional_format", "data_validation", "table", "hyperlink", "autofilter", "merged_cells"]);
@@ -218,6 +228,9 @@ export function DiffViewer() {
 function DiffBody({ data, req, uploadName }: { data: FileDiff; req: DiffParams | null; uploadName: string | null }) {
   const sheets = useMemo(() => (data.view.kind === "grid" && Array.isArray(data.view.sheets) ? data.view.sheets : []), [data]);
   const indexes = useMemo(() => sheets.map(buildIndex), [sheets]);
+  const isDoc = data.view.kind === "document";
+  const sections = useMemo<DocSection[]>(() => (isDoc && Array.isArray(data.view.sections) ? data.view.sections : []), [data, isDoc]);
+  const secByName = useMemo(() => new Map(sections.map((s, i) => [s.name, i] as [string, number])), [sections]);
   const sheetByName = useMemo(() => {
     const m = new Map<string, number>();
     sheets.forEach((s, i) => {
@@ -231,11 +244,19 @@ function DiffBody({ data, req, uploadName }: { data: FileDiff; req: DiffParams |
   }, [sheets]);
   const locs = useMemo(() => {
     const m = new Map<number, Loc | null>();
-    for (const ch of data.changes) m.set(ch.id, locate(ch, sheets, indexes, sheetByName));
+    for (const ch of data.changes) m.set(ch.id, isDoc ? docLocate(ch, secByName) : locate(ch, sheets, indexes, sheetByName));
     return m;
-  }, [data, sheets, indexes, sheetByName]);
+  }, [data, sheets, indexes, sheetByName, isDoc, secByName]);
 
-  const firstChanged = Math.max(0, sheets.findIndex((s) => s.change_count > 0));
+  // tabs: worksheets / tables, or document sections (slides, headers ...)
+  const tabs = useMemo(
+    () =>
+      isDoc
+        ? sections.map((s) => ({ name: s.name, status: s.status, change_count: s.change_count, old_name: null as string | null, new_name: null as string | null, title: s.title }))
+        : sheets.map((s) => ({ ...s, title: undefined as string | undefined })),
+    [isDoc, sections, sheets],
+  );
+  const firstChanged = Math.max(0, tabs.findIndex((s) => s.change_count > 0));
   const [sheetIdx, setSheetIdx] = useState(firstChanged);
   const [cats, setCats] = useState<Set<Category>>(() => new Set(CATEGORIES));
   const [search, setSearch] = useState("");
@@ -304,7 +325,10 @@ function DiffBody({ data, req, uploadName }: { data: FileDiff; req: DiffParams |
     return m;
   }, [data]);
 
-  const workbookChanges = useMemo(() => data.changes.filter((c) => WORKBOOK_SCOPES.has(c.scope) || c.sheet === null), [data]);
+  const workbookChanges = useMemo(
+    () => (isDoc ? data.changes.filter((c) => !locs.get(c.id)) : data.changes.filter((c) => WORKBOOK_SCOPES.has(c.scope) || c.sheet === null)),
+    [data, isDoc, locs],
+  );
 
   // filtered + sorted change list
   const list = useMemo(() => {
@@ -394,6 +418,20 @@ function DiffBody({ data, req, uploadName }: { data: FileDiff; req: DiffParams |
 
   const onSearchEnter = () => {
     const q = search.trim();
+    if (isDoc) {
+      const sec = sections[sheetIdx];
+      if (!q || !sec) return;
+      const needle = q.toLowerCase();
+      const hits: number[] = [];
+      sec.rows.forEach((r, i) => {
+        if (`${r.o ?? ""} ${r.n ?? ""} ${r.tag ?? ""}`.toLowerCase().includes(needle)) hits.push(i);
+      });
+      if (hits.length === 0) return;
+      const h = hits[findPos.current % hits.length];
+      findPos.current++;
+      goTo(sheetIdx, h, 0);
+      return;
+    }
     if (!q || !sheet) return;
     const ix = indexes[sheetIdx];
     if (isCellRef(q)) {
@@ -538,9 +576,11 @@ function DiffBody({ data, req, uploadName }: { data: FileDiff; req: DiffParams |
           <button onClick={() => step(1)} disabled={navigable.length === 0} title="Next change (n)">
             Next ▶
           </button>
-          <label className="check">
-            <input type="checkbox" checked={showFormulas} onChange={(e) => setShowFormulas(e.target.checked)} /> Show formulas
-          </label>
+          {!isDoc && (
+            <label className="check">
+              <input type="checkbox" checked={showFormulas} onChange={(e) => setShowFormulas(e.target.checked)} /> Show formulas
+            </label>
+          )}
         </div>
       </div>
 
@@ -548,7 +588,10 @@ function DiffBody({ data, req, uploadName }: { data: FileDiff; req: DiffParams |
         <section className="card workbook-panel">
           <header className="card-head clickable" onClick={() => setShowWorkbook((v) => !v)}>
             <h2>
-              {showWorkbook ? "▾" : "▸"} Workbook <span className="muted">({workbookChanges.length} workbook-level change{workbookChanges.length === 1 ? "" : "s"})</span>
+              {showWorkbook ? "▾" : "▸"} {isDoc ? "File" : "Workbook"}{" "}
+              <span className="muted">
+                ({workbookChanges.length} {isDoc ? "file" : "workbook"}-level change{workbookChanges.length === 1 ? "" : "s"})
+              </span>
             </h2>
           </header>
           {showWorkbook && (
@@ -574,9 +617,9 @@ function DiffBody({ data, req, uploadName }: { data: FileDiff; req: DiffParams |
         </section>
       )}
 
-      {sheets.length > 0 && (
+      {tabs.length > (isDoc ? 1 : 0) && (
         <div className="sheet-tabs" role="tablist">
-          {sheets.map((s, i) => (
+          {tabs.map((s, i) => (
             <button
               key={i}
               role="tab"
@@ -587,7 +630,7 @@ function DiffBody({ data, req, uploadName }: { data: FileDiff; req: DiffParams |
                 setSelected(null);
                 setSelectedChange(null);
               }}
-              title={s.old_name && s.new_name && s.old_name !== s.new_name ? `${s.old_name} → ${s.new_name}` : s.name}
+              title={s.old_name && s.new_name && s.old_name !== s.new_name ? `${s.old_name} → ${s.new_name}` : s.title ? `${s.name}: ${s.title}` : s.name}
             >
               <span className="sheet-name">{s.name}</span>
               {s.status !== "unchanged" && s.status !== "modified" && <span className={`st-badge st-${s.status}`}>{s.status}</span>}
@@ -604,7 +647,7 @@ function DiffBody({ data, req, uploadName }: { data: FileDiff; req: DiffParams |
               {sheet.truncated && (
                 <div className="callout callout-warn small">This sheet is large; the grid shows a truncated subset of cells. All changes are still listed.</div>
               )}
-              {sheet.kind && sheet.kind !== "worksheet" && (
+              {sheet.kind && sheet.kind !== "worksheet" && sheet.kind !== "table" && (
                 <div className="callout small">This is a {sheet.kind}; only its structure is compared.</div>
               )}
               <div className="diff-grids">
@@ -660,6 +703,23 @@ function DiffBody({ data, req, uploadName }: { data: FileDiff; req: DiffParams |
                 <span className="muted">Keys: n / p = next / previous change</span>
               </div>
             </>
+          ) : isDoc && sections[sheetIdx] ? (
+            <DocView
+              section={sections[sheetIdx]}
+              mode={String(data.view.mode ?? "code")}
+              oldLabel={req ? revLabel(req.old ?? "HEAD") : data.old_label}
+              newLabel={req ? revLabel(req.new ?? "WORKTREE") : data.new_label}
+              selectedRow={selected?.r ?? null}
+              revealKey={reveal?.n ?? 0}
+              onSelectRow={(i) => {
+                setSelected({ r: i, c: 0 });
+                const hit = data.changes.find((c) => {
+                  const l = locs.get(c.id);
+                  return l && l.sheet === sheetIdx && l.r === i;
+                });
+                setSelectedChange(hit?.id ?? null);
+              }}
+            />
           ) : (
             data.view.kind !== "grid" && (
               <Empty>
@@ -670,7 +730,13 @@ function DiffBody({ data, req, uploadName }: { data: FileDiff; req: DiffParams |
         </div>
 
         <aside className="diff-side">
-          <DetailsPanel sheet={sheet} selected={selected} cellChanges={selected ? cellChanges.get(`${selected.r}:${selected.c}`) ?? [] : []} change={selChange} />
+          <DetailsPanel
+            sheet={sheet}
+            selected={isDoc ? null : selected}
+            cellChanges={selected && !isDoc ? cellChanges.get(`${selected.r}:${selected.c}`) ?? [] : []}
+            change={selChange}
+            history={req && EXCEL_FORMATS.has(data.format) && sheet?.kind !== "table" ? { repo: req.repo, path: req.path, start: req.new ?? "WORKTREE" } : null}
+          />
           <section className="card change-list">
             <header className="card-head">
               <h2>
@@ -714,17 +780,22 @@ function DiffBody({ data, req, uploadName }: { data: FileDiff; req: DiffParams |
   );
 }
 
+const EXCEL_FORMATS = new Set(["xlsx", "xlsm", "xltx", "xltm", "excel"]);
+
 function DetailsPanel({
   sheet,
   selected,
   cellChanges,
   change,
+  history,
 }: {
   sheet: ViewSheet | undefined;
   selected: { r: number; c: number } | null;
   cellChanges: Change[];
   change: Change | null;
+  history: { repo?: string | null; path: string; start: string } | null;
 }) {
+  const [showHistory, setShowHistory] = useState(false);
   let oldRef: string | null = null;
   let newRef: string | null = null;
   let oc: ViewCell | undefined;
@@ -742,6 +813,8 @@ function DetailsPanel({
     }
   }
   const changes = cellChanges.length ? cellChanges : change ? [change] : [];
+  const histSheet = sheet ? sheet.new_name ?? sheet.old_name ?? sheet.name : null;
+  const histRef = newRef ?? null;
   return (
     <section className="card details">
       <header className="card-head">
@@ -786,6 +859,14 @@ function DetailsPanel({
               )}
             </tbody>
           </table>
+        )}
+        {history && histSheet && histRef && sheet?.status !== "deleted" && (
+          <div className="detail-history">
+            <button className="btn-sm" onClick={() => setShowHistory((v) => !v)} title="Every commit that changed this cell">
+              {showHistory ? "Hide history" : `History of ${histRef}`}
+            </button>
+            {showHistory && <CellHistoryPanel repo={history.repo} path={history.path} sheet={histSheet} cellRef={histRef} start={history.start} />}
+          </div>
         )}
         {changes.map((ch) => (
           <div key={ch.id} className="detail-change">

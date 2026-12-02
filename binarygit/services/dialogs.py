@@ -37,8 +37,9 @@ def pick_folder(title: str = "Select a Git repository folder", initial: str | No
     """Show the native folder picker; returns the chosen path or None if cancelled."""
     init = initial if initial and Path(initial).is_dir() else ""
     try:
-        res = subprocess.run([sys.executable, "-c", _SCRIPT, title, init], capture_output=True, text=True,
-                             timeout=timeout)
+        # a frozen build (binarygit.exe) cannot run "-c": it has a hidden subcommand instead
+        cmd = [sys.executable, "_pick-folder"] if getattr(sys, "frozen", False) else [sys.executable, "-c", _SCRIPT]
+        res = subprocess.run(cmd + [title, init], capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired as exc:
         raise BinaryGitError("The folder dialog was open too long and was closed") from exc
     try:
@@ -48,3 +49,9 @@ def pick_folder(title: str = "Select a Git repository folder", initial: str | No
     if data.get("error"):
         raise BinaryGitError(f"Could not open the folder dialog ({data['error']}); type the path instead")
     return str(Path(data["path"])) if data.get("path") else None
+
+
+def run_dialog_script(args: list[str]) -> None:
+    """Entry point of the hidden '_pick-folder' subcommand (frozen builds)."""
+    sys.argv = ["_pick-folder", *args]
+    exec(compile(_SCRIPT, "<folder-dialog>", "exec"), {"__name__": "__main__"})  # noqa: S102 - our own constant

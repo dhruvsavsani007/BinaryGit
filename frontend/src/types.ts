@@ -69,9 +69,35 @@ export interface ViewSheet {
   truncated?: boolean;
 }
 
+/** One aligned row of a "document" view (JSON / XML lines, Word paragraphs, slide texts). */
+export interface DocRow {
+  o: string | null;
+  n: string | null;
+  s: "equal" | "added" | "deleted" | "modified" | "skip";
+  ol: number | null;
+  nl: number | null;
+  tag?: string;
+  fmt?: boolean;
+  count?: number;
+  /** word-level segments [text, changed] for modified rows */
+  os?: [string, boolean][];
+  ns?: [string, boolean][];
+}
+
+export interface DocSection {
+  name: string;
+  status: string;
+  rows: DocRow[];
+  change_count: number;
+  title?: string;
+}
+
 export interface DiffView {
-  kind?: string; // grid | generic
+  kind?: string; // grid | document | generic
   sheets?: ViewSheet[];
+  /** document views: code (JSON/XML) | prose (Word) | slides (PowerPoint) */
+  mode?: string;
+  sections?: DocSection[];
   plugin?: string;
   [k: string]: unknown;
 }
@@ -159,6 +185,36 @@ export interface MergePreview {
   fast_forward: boolean;
   conflicts?: number;
   files: MergePreviewFile[];
+}
+
+export interface CellState {
+  value: Json;
+  formula: string | null;
+  type: string;
+}
+
+export interface CellHistoryEntry extends CellState {
+  version: string;
+  commit: { sha: string; short: string; author: string; date: string; subject: string } | null;
+  path: string;
+  sheet: string;
+  ref: string;
+  /** changed | created | cleared | moved | present | empty */
+  kind: string;
+  before?: CellState;
+  moved_from?: string;
+  note?: string;
+}
+
+export interface CellHistory {
+  path: string;
+  sheet: string;
+  ref: string;
+  start: string;
+  entries: CellHistoryEntry[];
+  /** false when the walk stopped at the commit limit */
+  complete: boolean;
+  limit: number;
 }
 
 export interface Branch {

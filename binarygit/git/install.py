@@ -10,12 +10,41 @@ from pathlib import Path
 DEFAULT_PATTERNS = ["*.xlsx", "*.xlsm", "*.xltx", "*.xltm", "*.xls", "*.xlsb"]
 DRIVER = "binarygit"
 
+# --formats groups.  Text formats (json, xml) only get the merge driver: Git's
+# own line diff stays, BinaryGit replaces the line-based merge.
+FORMAT_PATTERNS: dict[str, list[str]] = {
+    "excel": DEFAULT_PATTERNS,
+    "word": ["*.docx", "*.docm", "*.dotx", "*.dotm"],
+    "powerpoint": ["*.pptx", "*.pptm", "*.potx", "*.ppsx"],
+    "sqlite": ["*.sqlite", "*.sqlite3", "*.db3"],
+    "parquet": ["*.parquet"],
+    "csv": ["*.csv", "*.tsv"],
+    "json": ["*.json"],
+    "xml": ["*.csproj", "*.vbproj", "*.fsproj", "*.props", "*.targets", "*.resx", "*.xaml"],
+}
+MERGE_ONLY = {"csv", "json", "xml"}
+DEFAULT_FORMATS = ["excel", "word", "powerpoint"]
+
+
+def patterns_for(formats: list[str]) -> list[str]:
+    """``.gitattributes`` lines ("pattern attrs") for format groups; 'all' selects every group."""
+    names = list(FORMAT_PATTERNS) if "all" in formats else formats
+    out = []
+    for f in names:
+        if f not in FORMAT_PATTERNS:
+            raise ValueError(f"unknown format {f!r} (choose from {', '.join(FORMAT_PATTERNS)}, all)")
+        attrs = f"merge={DRIVER}" if f in MERGE_ONLY else f"diff={DRIVER} merge={DRIVER}"
+        out += [f"{p} {attrs}" for p in FORMAT_PATTERNS[f]]
+    return out
+
 
 def default_command() -> str:
     """Command line used by git to invoke us.  Uses the current interpreter so
     the driver works inside virtualenvs; forward slashes keep Git's sh happy
     on Windows."""
     exe = Path(sys.executable).as_posix()
+    if getattr(sys, "frozen", False):        # standalone build: the executable is the CLI
+        return f'"{exe}"'
     return f'"{exe}" -m binarygit'
 
 
@@ -24,7 +53,10 @@ def _git(args: list[str], cwd: str | None, git: str = "git") -> subprocess.Compl
 
 
 def install(scope: str = "local", repo: str | None = None, command: str | None = None,
-            attributes: bool = True, patterns: list[str] | None = None, git: str = "git") -> list[str]:
+            attributes: bool = True, patterns: list[str] | None = None, git: str = "git",
+            formats: list[str] | None = None) -> list[str]:
+    """Configure the drivers.  ``patterns`` (explicit globs, diff + merge) win over
+    ``formats`` (groups from FORMAT_PATTERNS; default: the Office formats)."""
     if scope not in ("local", "global"):
         raise ValueError("scope must be 'local' or 'global'")
     cmd = command or default_command()
@@ -53,7 +85,7 @@ def install(scope: str = "local", repo: str | None = None, command: str | None =
             if not root:
                 raise RuntimeError("Not inside a Git repository")
             attr_file = Path(root) / ".gitattributes"
-        actions += write_attributes(attr_file, patterns or DEFAULT_PATTERNS)
+        actions += write_attributes(attr_file, patterns or patterns_for(formats or DEFAULT_FORMATS))
     return actions
 
 
@@ -61,8 +93,10 @@ def write_attributes(attr_file: Path, patterns: list[str]) -> list[str]:
     existing = attr_file.read_text(encoding="utf-8") if attr_file.exists() else ""
     lines = existing.splitlines()
     added = []
-    for p in patterns:
-        line = f"{p} diff={DRIVER} merge={DRIVER}"
+    for entry in patterns:
+        # an entry is a bare glob (diff + merge) or a full "glob attrs" line
+        p, _, attrs = entry.partition(" ")
+        line = f"{p} {attrs}" if attrs else f"{p} diff={DRIVER} merge={DRIVER}"
         if not any(ln.split()[:1] == [p] and f"merge={DRIVER}" in ln for ln in lines if ln.strip()):
             lines.append(line)
             added.append(line)

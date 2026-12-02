@@ -1,5 +1,6 @@
 import type {
   Branch,
+  CellHistory,
   ChangedFile,
   Commit,
   ConflictFile,
@@ -117,6 +118,8 @@ export const api = {
   unstage: (repo: string, paths: string[]) => post<{ ok: boolean }>("/api/repo/unstage", { repo, paths }),
   checkout: (repo: string, branch: string) => post<{ ok: boolean }>("/api/repo/checkout", { repo, branch, confirm: true }),
   mergePreview: (repo: string, branch: string) => get<MergePreview>(`/api/repo/merge-preview${qs({ repo, branch })}`),
+  cellHistory: (repo: string | null | undefined, path: string, sheet: string, ref: string, start = "WORKTREE", limit = 25) =>
+    get<CellHistory>(`/api/history/cell${qs({ repo, path, sheet, ref, start, limit })}`),
   mergeBranch: (repo: string, branch: string) =>
     post<{ ok: boolean; conflicts: string[]; output: string; summary: RepoSummary }>("/api/repo/merge", { repo, branch, confirm: true }),
   restore: (repo: string, paths: string[], confirm: boolean, source?: string) =>
