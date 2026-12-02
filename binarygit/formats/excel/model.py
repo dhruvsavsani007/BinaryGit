@@ -63,7 +63,8 @@ class Cell:
             return ("n", float(self.value))
         if self.vtype == "string" and self.rich is not None:
             from binarygit.core.xmlutil import canon
-            return ("s", self.value, canon(self.rich))
+            # without the wrapper tag: the same rich text is <is> inline and <si> in sharedStrings
+            return ("s", self.value, canon(self.rich)[1:])
         return (self.vtype[0], self.value)
 
     def style_key(self) -> str:

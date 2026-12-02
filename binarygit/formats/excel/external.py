@@ -44,7 +44,10 @@ def convert_with_libreoffice(data: bytes, soffice: str, suffix: str = ".xlsx", t
                              target: str = "xlsx") -> bytes:
     """Open ``data`` in LibreOffice and convert it to ``target`` (default: a
     round-trip to .xlsx); returns the converted file."""
-    with tempfile.TemporaryDirectory(prefix="binarygit-lo-") as tmp:
+    # LibreOffice (soffice.bin) may still hold files in its profile for a moment after
+    # exiting; on Windows that makes deleting the folder fail, which must not turn a
+    # successful conversion into an error.
+    with tempfile.TemporaryDirectory(prefix="binarygit-lo-", ignore_cleanup_errors=True) as tmp:
         tmpdir = Path(tmp)
         src = tmpdir / f"merged{suffix}"
         src.write_bytes(data)
@@ -66,6 +69,7 @@ def convert_with_libreoffice(data: bytes, soffice: str, suffix: str = ".xlsx", t
 def libreoffice_check(data: bytes, sess, soffice: str, report, fmt: str = "xlsx") -> None:
     """Append LibreOffice findings to ``report`` (a ValidationReport)."""
     from binarygit.formats.excel.parser import load_workbook
+    from binarygit.formats.excel.refs import parse_range
     try:
         converted = convert_with_libreoffice(data, soffice, "." + fmt)
         lo = load_workbook(converted, "LibreOffice copy")
@@ -90,10 +94,15 @@ def libreoffice_check(data: bytes, sess, soffice: str, report, fmt: str = "xlsx"
         if out.kind != "worksheet":
             continue
         boxes = pivots.get(out.name, [])
+        # the other cells of an array formula / data table hold cached results, not constants
+        arrays = [parse_range(c.fattrs["ref"]) for c in out.cells.values()
+                  if c.fkind in ("array", "dataTable") and c.fattrs.get("ref")]
         for k, cell in out.cells.items():
             if any(r1 <= k[0] <= r2 and c1 <= k[1] <= c2 for r1, c1, r2, c2 in boxes):
                 skipped += 1      # LibreOffice rebuilds pivot tables from their source data
                 continue
+            if cell.formula is None and any(r1 <= k[0] <= r2 and c1 <= k[1] <= c2 for r1, c1, r2, c2 in arrays):
+                continue          # recalculated with the array formula
             g = got.cells.get(k)
             if cell.formula is not None:
                 if "_xlfn." in cell.formula:

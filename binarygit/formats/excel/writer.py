@@ -39,14 +39,14 @@ class SSTWriter:
         self.items = list(wb.sst)
         self.index: dict = {}
         for i, (txt, rich) in enumerate(self.items):
-            k = ("r", canon(rich)) if rich is not None else ("p", txt)
+            k = ("r", canon(rich)[1:]) if rich is not None else ("p", txt)
             self.index.setdefault(k, i)
         self.new: list[str] = []
         self.used = False
 
     def intern(self, text: str, rich: ET.Element | None, nsmap: dict) -> int:
         self.used = True
-        k = ("r", canon(rich)) if rich is not None else ("p", text)
+        k = ("r", canon(rich)[1:]) if rich is not None else ("p", text)
         if k in self.index:
             return self.index[k]
         pre = nsmap.get(NS, "")
