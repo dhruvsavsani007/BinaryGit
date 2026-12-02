@@ -40,8 +40,10 @@ def find_soffice(explicit: str | None = None) -> str | None:
     return None
 
 
-def convert_with_libreoffice(data: bytes, soffice: str, suffix: str = ".xlsx", timeout: int = 180) -> bytes:
-    """Round-trip ``data`` through LibreOffice; returns the converted .xlsx."""
+def convert_with_libreoffice(data: bytes, soffice: str, suffix: str = ".xlsx", timeout: int = 180,
+                             target: str = "xlsx") -> bytes:
+    """Open ``data`` in LibreOffice and convert it to ``target`` (default: a
+    round-trip to .xlsx); returns the converted file."""
     with tempfile.TemporaryDirectory(prefix="binarygit-lo-") as tmp:
         tmpdir = Path(tmp)
         src = tmpdir / f"merged{suffix}"
@@ -49,12 +51,12 @@ def convert_with_libreoffice(data: bytes, soffice: str, suffix: str = ".xlsx", t
         out_dir = tmpdir / "out"
         profile = (tmpdir / "profile").as_uri()
         cmd = [soffice, f"-env:UserInstallation={profile}", "--headless", "--norestore", "--nologo",
-               "--nolockcheck", "--convert-to", "xlsx", "--outdir", str(out_dir), str(src)]
+               "--nolockcheck", "--convert-to", target, "--outdir", str(out_dir), str(src)]
         try:
             res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
         except subprocess.TimeoutExpired as exc:
             raise RuntimeError(f"LibreOffice did not finish within {timeout}s") from exc
-        out = out_dir / "merged.xlsx"
+        out = out_dir / f"merged.{target.split(':', 1)[0]}"
         if not out.exists():
             raise RuntimeError("LibreOffice could not open the file: " +
                                (res.stderr.strip() or res.stdout.strip() or f"exit code {res.returncode}"))

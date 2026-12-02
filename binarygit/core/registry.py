@@ -19,7 +19,14 @@ def _builtin() -> list[FormatPlugin]:
     from binarygit.formats.legacy_excel import XlsPlugin, XlsbPlugin
     from binarygit.formats.csv_plugin import CsvPlugin
     from binarygit.formats.opaque import OpaquePlugin
-    return [ExcelPlugin(), XlsPlugin(), XlsbPlugin(), CsvPlugin(), OpaquePlugin()]
+    from binarygit.formats.json_plugin import JsonPlugin
+    from binarygit.formats.xml_plugin import XmlPlugin
+    from binarygit.formats.ooxml.word import WordPlugin
+    from binarygit.formats.ooxml.powerpoint import PowerPointPlugin
+    from binarygit.formats.sqlite_plugin import SqlitePlugin
+    from binarygit.formats.parquet_plugin import ParquetPlugin
+    return [ExcelPlugin(), XlsPlugin(), XlsbPlugin(), CsvPlugin(), WordPlugin(), PowerPointPlugin(), SqlitePlugin(),
+            ParquetPlugin(), JsonPlugin(), XmlPlugin(), OpaquePlugin()]
 
 
 def plugins() -> list[FormatPlugin]:
