@@ -124,9 +124,19 @@ function exportClientSide(data: FileDiff, name: string, format: "json" | "csv" |
 }
 
 export function DiffViewer() {
-  const { params, repo, uploadedDiff, navigate, error } = useApp();
+  const { params, repo, uploadedDiff, showUploadedDiff, navigate, error } = useApp();
 
   const isUpload = params.get("upload") === "1";
+  // a comparison prepared by `binarygit difftool`
+  const preset = params.get("preset");
+  useEffect(() => {
+    if (!preset) return;
+    api
+      .diffPreset(preset)
+      .then((r) => showUploadedDiff(r.name, r.diff))
+      .catch((e) => error(e, "Cannot load the comparison"));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [preset]);
   const reqParams: DiffParams | null = useMemo(() => {
     const path = params.get("path");
     if (isUpload || !path) return null;
@@ -173,6 +183,14 @@ export function DiffViewer() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reqKey, uploadedDiff, repo]);
 
+  if (preset && !isUpload) {
+    return (
+      <div className="page">
+        <h1>Diff Viewer</h1>
+        <Empty>Loading the comparison…</Empty>
+      </div>
+    );
+  }
   if (!reqParams && !isUpload) {
     return (
       <div className="page">

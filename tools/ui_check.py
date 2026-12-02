@@ -301,5 +301,31 @@ try:
 finally:
     srv.terminate()
 
+# Phase 8: `binarygit difftool` serves a prepared comparison and the page shows it
+old_book, new_book = SP / "dt_old.xlsx", SP / "dt_new.xlsx"
+for target, value in ((old_book, 3), (new_book, 33)):
+    wbx = openpyxl.Workbook()
+    wbx.active["B3"] = value
+    wbx.save(target)
+dt = subprocess.Popen([PY, "-m", "binarygit", "difftool", str(old_book), str(new_book), "budget.xlsx", "--no-browser"],
+                      env=ENV, stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, text=True)
+try:
+    line = dt.stdout.readline()
+    url = line.rsplit(" - ", 1)[-1].strip()
+    check("difftool prints the comparison address", "#/diff?preset=" in url, line.strip())
+    with sync_playwright() as pw:
+        b = pw.chromium.launch(channel="chrome", headless=True)
+        page = b.new_page(viewport={"width": 1500, "height": 1000})
+        page.goto(url)
+        page.locator(".g-cell").first.wait_for(timeout=30000)
+        check("difftool page shows the workbook diff", page.get_by_text("budget.xlsx").count() >= 1
+              and page.locator(".g-cell.hl-modified").count() >= 1)
+        page.screenshot(path=str(OUT / "11_difftool.png"), full_page=False)
+        b.close()
+    check("difftool exits once the page has loaded", dt.wait(timeout=30) == 0)
+finally:
+    if dt.poll() is None:
+        dt.kill()
+
 print("SUMMARY", sum(ok for _, ok, _ in results), "/", len(results))
 sys.exit(0 if all(ok for _, ok, _ in results) else 1)

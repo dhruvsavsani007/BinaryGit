@@ -82,6 +82,7 @@ class SessionManager:
     def __init__(self):
         self._sessions: dict[str, SessionEntry] = {}
         self._lock = threading.RLock()
+        self.applied_log: list[tuple[str, str]] = []      # (repo root, path) written by apply()
 
     # ---- creation -----------------------------------------------------
     @staticmethod
@@ -336,6 +337,7 @@ class SessionManager:
             audit.write_text(json.dumps({"path": e.path, "decisions": e.decisions,
                                          "conflicts": [c.to_dict() for c in e.session.conflicts],
                                          "validation": rep.to_dict()}, indent=2, default=str), encoding="utf-8")
+            self.applied_log.append((str(e.repo.root), e.path))
             e.applied = {"time": time.time(), "backup": str(backup_path) if backup_path else None,
                          "staged": staged, "validation": rep.to_dict(), "bytes": len(data)}
             return e.applied

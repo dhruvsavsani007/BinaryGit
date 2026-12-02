@@ -1,7 +1,13 @@
-"""Workbook checks for pre-commit hooks and CI ("binarygit lint").
+"""File checks for pre-commit hooks and CI ("binarygit lint").
 
-Rules
------
+Excel rules are below; Word, PowerPoint, SQLite, JSON, XML and CSV rules are
+in lintformats.py.  ``lint --staged`` (the pre-commit hook) always checks
+Excel, Word, PowerPoint and SQLite files, and JSON / XML / CSV files only
+where .gitattributes assigns them to BinaryGit (``binarygit install
+--formats json,xml``), so a repository's other text files are left alone.
+
+Excel rules
+-----------
 broken-reference   (error)    formula or named range contains #REF! (e.g. after deleting rows/sheets)
 error-value        (error)    cell value is #DIV/0!, #NAME?, #VALUE!, #REF!, #NUM!, #NULL!
                    (warning)  #N/A (often used deliberately)
@@ -29,7 +35,13 @@ from binarygit.formats.excel.refs import ref as a1
 
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"   # git's empty tree (repository without commits)
 ERROR_VALUES = {"#DIV/0!", "#NAME?", "#VALUE!", "#REF!", "#NUM!", "#NULL!"}
-RULES = ("broken-reference", "error-value", "external-link", "hardcoded-value", "formula-replaced")
+EXCEL_RULES = ("broken-reference", "error-value", "external-link", "hardcoded-value", "formula-replaced")
+OPT_IN = {"json", "xml", "csv"}        # text formats: checked by --staged only when attributed to BinaryGit
+LINTED = {"excel", "word", "powerpoint", "sqlite"} | OPT_IN
+
+
+RULES = EXCEL_RULES + ("tracked-changes", "review-comments", "broken-link", "integrity", "foreign-key",
+                       "wal-not-checkpointed", "invalid", "duplicate-key", "conflict-marker", "ragged-rows")
 
 
 @dataclass
@@ -195,12 +207,37 @@ def is_workbook(path: str) -> bool:
     return path.lower().endswith(EXCEL_EXTS)
 
 
+def kind_of(path: str, data: bytes | None = None) -> str | None:
+    """The checker for a file (plugin name), None when it is not checked."""
+    from binarygit.core.registry import find_plugin
+    name = find_plugin(path, data).name
+    return name if name in LINTED else None
+
+
+def lint_data(data: bytes, path: str, previous: bytes | None = None, repo_root: Path | None = None,
+              rules: set[str] | None = None) -> list[Finding]:
+    """Run the checks that apply to the file's format."""
+    rules = set(rules or RULES)
+    kind = kind_of(path, data)
+    if kind is None:
+        return []
+    if kind == "excel":
+        return lint_workbook(data, path, previous, repo_root, rules)
+    from binarygit.services.lintformats import lint_other
+    return lint_other(kind, data, path, repo_root, rules)
+
+
 def lint_files(paths: list[str], rules: set[str] | None = None, root: Path | None = None) -> list[Finding]:
     out = []
     for p in paths:
-        if not is_workbook(p):
-            continue
-        out += lint_workbook(Path(p).read_bytes(), p.replace("\\", "/"), None, root, rules)
+        data = Path(p).read_bytes()
+        rel = p.replace("\\", "/")
+        if root is not None:
+            try:
+                rel = Path(p).resolve().relative_to(Path(root).resolve()).as_posix()
+            except ValueError:
+                pass
+        out += lint_data(data, rel, None, root, rules)
     return out
 
 
@@ -212,13 +249,16 @@ def lint_staged(repo, rules: set[str] | None = None) -> list[Finding]:
     base = "HEAD" if repo.head() else None
     changed = repo.changed_files(base or EMPTY_TREE, INDEX)
     for cf in changed:
-        if cf.status not in ("A", "M", "R", "C") or not is_workbook(cf.path):
+        if cf.status not in ("A", "M", "R", "C"):
+            continue
+        kind = kind_of(cf.path)
+        if kind is None or (kind in OPT_IN and repo.attributes(cf.path).get("merge") != "binarygit"):
             continue
         data = repo.read(INDEX, cf.path)
         if data is None:
             continue
         prev = repo.read(base, cf.old_path or cf.path) if base else None
-        out += lint_workbook(data, cf.path, prev, repo.root, rules)
+        out += lint_data(data, cf.path, prev, repo.root, rules)
     return out
 
 
@@ -234,7 +274,7 @@ def report(findings: list[Finding], fmt: str = "text") -> str:
 
 
 HOOK = """#!/bin/sh
-# binarygit pre-commit hook: check staged workbooks (errors block the commit).
+# binarygit pre-commit hook: check staged workbooks, documents and databases (errors block the commit).
 # Bypass once with: git commit --no-verify
 exec {cmd} lint --staged
 """

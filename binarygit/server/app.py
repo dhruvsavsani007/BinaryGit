@@ -317,6 +317,24 @@ def diff_upload(body: Upload):
     return fd.to_dict()
 
 
+# diffs prepared by `binarygit difftool` (one token per comparison)
+PRESET_DIFFS: dict[str, dict] = {}
+PRESET_FETCHED: set[str] = set()
+
+
+def add_preset_diff(name: str, diff: dict) -> str:
+    import secrets
+    token = secrets.token_urlsafe(12)
+    PRESET_DIFFS[token] = {"name": name, "diff": diff}
+    return token
+
+
+@app.get("/api/diff/preset/{token}")
+def diff_preset(token: str):
+    PRESET_FETCHED.add(token)
+    return PRESET_DIFFS[token]
+
+
 # ---------------------------------------------------------------------------
 # conflicts & merge sessions
 # ---------------------------------------------------------------------------
@@ -577,6 +595,31 @@ def spa(full_path: str):
     return Response("<h1>BinaryGit</h1><p>The web UI has not been built. Run <code>npm run build</code> in "
                     "<code>frontend/</code>. The REST API is available under <code>/api</code> "
                     "(see <a href='/docs'>/docs</a>).</p>", media_type="text/html")
+
+
+def start_background(repo: str | None = None, port: int = 0):
+    """Serve the GUI from a background thread (mergetool / difftool).
+    Returns (base url, uvicorn server); set ``server.should_exit`` to stop."""
+    import socket
+    import time
+
+    import uvicorn
+    if repo:
+        DEFAULT_REPO["path"] = str(GitRepo.discover(repo, settings_mod.load().git_path).root)
+    if not port:
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    th = threading.Thread(target=server.run, daemon=True)
+    th.start()
+    for _ in range(200):
+        if server.started:
+            break
+        time.sleep(0.05)
+    if not server.started:
+        raise RuntimeError("the GUI server did not start")
+    return f"http://127.0.0.1:{port}/", server
 
 
 def run(host: str = "127.0.0.1", port: int = 8765, repo: str | None = None, open_browser: bool = True):

@@ -46,7 +46,7 @@ def test_pr_report_is_capped_and_lists_first_rows(repo):
     repo.write("big.xlsx", factory.simple(many))
     repo.commit("many")
     text = pr_report(GitRepo.discover(repo.path), "main", "f", max_rows=10)
-    assert "199 sheet/cell change(s) (first 10 shown)" in text
+    assert "199 change(s) (first 10 shown)" in text
     assert text.count("| Sheet1 |") == 10
 
 

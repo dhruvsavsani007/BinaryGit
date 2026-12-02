@@ -84,6 +84,7 @@ When a merge stops on a conflict:
 binarygit conflicts -v                       # what conflicts, where, base/ours/theirs
 binarygit resolve budget.xlsx -i             # interactive, conflict by conflict
 binarygit resolve budget.xlsx --confirm --stage   # write (with backup) + git add
+git mergetool --tool=binarygit               # ...or one file after the other in the GUI (works from VS Code's terminal)
 # ...or open the "Merge Conflicts" page of the GUI
 ```
 
@@ -109,8 +110,9 @@ cd demo-repos/cell-conflicts && git merge feature && binarygit serve --repo .
 | `binarygit merge BASE OURS THEIRS -o OUT [--rules F] [--take ours\|theirs]` | Three-way merge files on disk |
 | `binarygit conflicts [-v]` | Analyse conflicted files in the repository |
 | `binarygit resolve PATH [-i] [--rules F] [--take S] [--confirm] [--stage]` | Resolve a conflicted file |
-| `binarygit lint [FILES] [--staged] [--strict]` | Check workbooks: #REF!, error values, external links, overwritten formulas |
-| `binarygit pr-report --base REV [--head REV]` | Markdown summary of workbook changes for pull-request comments |
+| `binarygit lint [FILES] [--staged] [--strict]` | Check files: Excel errors and overwritten formulas, leftover tracked changes and broken links in Word/PowerPoint, SQLite integrity, invalid JSON/XML, conflict markers |
+| `binarygit pr-report --base REV [--head REV]` | Markdown summary of changes (all supported formats) for pull-request comments |
+| `git mergetool --tool=binarygit` / `git difftool --tool=binarygit` | Resolve or compare in the GUI from any Git client's terminal (`binarygit mergetool` / `difftool`, `--cli` for the terminal) |
 | `binarygit textconv FILE` / `binarygit merge-driver %O %A %B %P` | Used by Git (Git LFS pointers are handled) |
 
 ## Safety guarantees

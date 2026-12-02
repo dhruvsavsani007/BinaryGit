@@ -73,6 +73,8 @@ When `git merge` stops with `CONFLICT (content): Merge conflict in book.xlsx`:
    index stages. A JSON report is in `.git/binarygit/conflicts/book.xlsx.json`.
 2. Resolve with any of the following:
    - **GUI**: *Merge Conflicts* page.
+   - **`git mergetool --tool=binarygit`** (see below): opens each conflicted
+     file in the GUI and tells Git when it is resolved.
    - **Interactive CLI**: `binarygit resolve book.xlsx -i`.
    - **Rules file**: `binarygit resolve book.xlsx --rules rules.json`.
    - **One side entirely**: `binarygit resolve book.xlsx --take theirs`.
@@ -82,6 +84,37 @@ When `git merge` stops with `CONFLICT (content): Merge conflict in book.xlsx`:
 
 Nothing is written and nothing is staged without `--confirm` (CLI) or the
 confirmation dialog (GUI).
+
+### From VS Code, GitHub Desktop and other Git tools
+
+`binarygit install` also registers BinaryGit as a Git *mergetool* and
+*difftool*, so any terminal works, including the one built into VS Code and the
+one GitHub Desktop opens (*Repository → Open in Command Prompt / Terminal*):
+
+```bash
+git mergetool --tool=binarygit            # every conflicted file, one after the other
+git mergetool --tool=binarygit book.xlsx  # one file
+git difftool  --tool=binarygit main -- report.docx   # compare in the GUI
+```
+
+For each file, mergetool first tries the merge itself. A clean result is
+validated, written and marked resolved at once. Otherwise the GUI opens on that
+file's conflicts. When you click *Write merged file*, Git marks the file
+resolved and moves on. Press Ctrl+C in the terminal to leave the conflict as it
+is. To make BinaryGit the default (`git mergetool` without `--tool`), run
+`git config merge.tool binarygit`, and likewise `diff.tool` for difftool.
+
+To stay in the terminal, change the command to add `--cli`: conflicts are then
+asked one by one, as with `binarygit resolve -i`, and difftool prints the
+changes:
+
+```bash
+git config mergetool.binarygit.cmd "$(git config mergetool.binarygit.cmd) --cli"
+```
+
+Both commands only handle formats BinaryGit merges. Text files (JSON and XML
+included, unless you set them up with `install --formats`) stay with your usual
+tool.
 
 ### Rules files
 
@@ -163,7 +196,11 @@ compared row by row with the merge plan before anything is written.
 ## 6. Team workflow
 
 **Pre-commit check.** `binarygit install --hook` adds a pre-commit hook that runs
-`binarygit lint --staged` on the workbooks being committed:
+`binarygit lint --staged` on the files being committed. It always checks Excel,
+Word, PowerPoint and SQLite files. JSON, XML and CSV files are checked only
+where `.gitattributes` assigns them to BinaryGit (`binarygit install --formats
+json,xml,csv`), so other text files in the repository, such as `tsconfig.json`
+with comments, are left alone. `binarygit lint FILES` checks whatever you name.
 
 | Rule | Severity | Finds |
 |---|---|---|
@@ -172,14 +209,26 @@ compared row by row with the merge plan before anything is written.
 | `external-link` | warning | links to other workbooks ("not found" if the file is missing from the repository) |
 | `hardcoded-value` | warning | a number typed where its neighbours in the row/column share one formula |
 | `formula-replaced` | warning | a formula at HEAD that is now a plain value |
+| `tracked-changes` | warning | Word: tracked changes not yet accepted or rejected |
+| `review-comments` | warning | Word, PowerPoint: review comments still in the file |
+| `broken-link` | error | Word, PowerPoint: a link to a part missing from the file, or to a missing bookmark |
+| `integrity` | error | SQLite: `PRAGMA integrity_check` fails |
+| `foreign-key` | error | SQLite: rows that violate a foreign key |
+| `wal-not-checkpointed` | error | SQLite: a non-empty `-wal` file next to the database holds changes that are not in the committed file |
+| `invalid` | error | JSON, XML: does not parse (JSON with comments and trailing commas is accepted) |
+| `duplicate-key` | warning | JSON: an object repeats a key |
+| `conflict-marker` | error | JSON, XML, CSV: leftover `<<<<<<<` / `>>>>>>>` lines from a merge |
+| `ragged-rows` | warning | CSV: rows with a different number of fields than the header |
 
 Errors block the commit (bypass once with `git commit --no-verify`); `--strict`
 makes warnings fail too; `--disable RULE` turns a rule off. The hook is never
 installed over an existing hook unless you pass `--force`.
 
 **Pull requests.** `binarygit pr-report --base origin/main --head HEAD` prints a
-Markdown summary (change counts per workbook, a collapsible table of cell
-changes, lint findings). `examples/github-workflow-workbook-diff.yml` posts it on
+Markdown summary for every changed workbook, document, presentation and
+database (change counts, a collapsible table of changes with sheet/cell,
+slide/shape or table/row locations, lint findings). JSON, XML and CSV files are
+included where `.gitattributes` assigns them to BinaryGit. `examples/github-workflow-workbook-diff.yml` posts it on
 every pull request and updates the same comment on later pushes.
 
 **Git LFS.** Workbooks tracked with Git LFS work transparently: keep the

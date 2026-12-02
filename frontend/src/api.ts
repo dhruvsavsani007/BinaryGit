@@ -128,6 +128,7 @@ export const api = {
   diffReportUrl: (p: DiffParams, format: string) => `/api/diff/report${qs({ repo: p.repo, path: p.path, old: p.old, new: p.new, old_path: p.old_path, format })}`,
   diffUpload: (name: string, old_b64: string, new_b64: string, ignore_formatting = false) =>
     post<FileDiff>("/api/diff/upload", { name, old_b64, new_b64, ignore_formatting }),
+  diffPreset: (token: string) => get<{ name: string; diff: FileDiff }>(`/api/diff/preset/${encodeURIComponent(token)}`),
   conflicts: (repo: string) => get<{ merge: MergeState | null; files: ConflictFile[] }>(`/api/conflicts${qs({ repo })}`),
   newSession: (repo: string, path: string) => post<MergeSession>("/api/merge/sessions", { repo, path }),
   session: (sid: string) => get<MergeSession>(`/api/merge/sessions/${encodeURIComponent(sid)}`),

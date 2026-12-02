@@ -256,21 +256,8 @@ def cmd_resolve(a) -> int:
         s.use_whole_file(a.take)
     apply_rules(s, load_rules(a.rules))
     if a.interactive and not s.is_complete:
-        for c in s.conflicts:
-            if c.resolved:
-                continue
-            loc = f"{c.sheet or ''}{'!' + c.ref if c.ref else ''}"
-            _out(f"\n[{c.category}] {loc}\n  {c.description}\n  base:   {c.base!r}\n  ours:   {c.ours!r}\n  theirs: {c.theirs!r}")
-            while True:
-                ans = input(f"  choose {'/'.join(c.options)} (or 'q' to stop): ").strip()
-                if ans == "q":
-                    break
-                if ans in c.options:
-                    manual = input("  value or =formula: ") if ans == "manual" else None
-                    s.resolve(c.id, ans, manual)
-                    break
-            if not c.resolved:
-                break
+        from binarygit.services.mergetool import ask_conflicts
+        ask_conflicts(s, _out)
     print_conflicts(s)
     if not s.is_complete:
         _out(f"{len(s.unresolved)} conflict(s) unresolved; nothing written")
@@ -289,6 +276,16 @@ def cmd_resolve(a) -> int:
     _out(f"written {a.path}" + (f" (backup: {res['backup']})" if res.get("backup") else ""))
     _out("marked as resolved (git add)" if res["staged"] else "not staged: run 'git add' when satisfied")
     return 0
+
+
+def cmd_mergetool(a) -> int:
+    from binarygit.services.mergetool import mergetool
+    return mergetool(a.base or None, a.local, a.remote, a.merged, cli=a.cli, open_browser=not a.no_browser, out=_out)
+
+
+def cmd_difftool(a) -> int:
+    from binarygit.services.mergetool import difftool
+    return difftool(a.local, a.remote, a.path, cli=a.cli, open_browser=not a.no_browser, out=_out)
 
 
 def cmd_install(a) -> int:
@@ -324,7 +321,7 @@ def cmd_lint(a) -> int:
         findings = lint.lint_staged(open_repo(a.repo), rules)
     else:
         if not a.files:
-            _out("nothing to check: pass workbook files or --staged")
+            _out("nothing to check: pass files or --staged")
             return 2
         findings = lint.lint_files(a.files, rules, Path(a.repo).resolve())
     _out(lint.report(findings, a.format))
@@ -346,6 +343,7 @@ def cmd_check(a) -> int:
     _out(f"git: {st['git']}")
     _out(f"textconv:     {st['textconv'] or '(not configured)'}")
     _out(f"merge driver: {st['merge_driver'] or '(not configured)'}")
+    _out(f"mergetool:    {st.get('mergetool') or '(not configured)'}")
     _out("plugins:")
     for p in plugins():
         i = p.info()
@@ -438,6 +436,21 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--stage", action="store_true", help="git add the file (mark resolved)")
     s.set_defaults(fn=cmd_resolve)
 
+    s = sub.add_parser("mergetool", help="git mergetool --tool=binarygit: resolve a conflict in the GUI (or --cli)")
+    s.add_argument("base", help="$BASE (may be empty)")
+    s.add_argument("local", help="$LOCAL")
+    s.add_argument("remote", help="$REMOTE")
+    s.add_argument("merged", help="$MERGED (the conflicted file)")
+    s.add_argument("--cli", action="store_true", help="ask in the terminal instead of opening the GUI")
+    s.add_argument("--no-browser", action="store_true", help="print the GUI address instead of opening it")
+    s.set_defaults(fn=cmd_mergetool)
+    s = sub.add_parser("difftool", help="git difftool --tool=binarygit: compare two versions in the GUI (or --cli)")
+    s.add_argument("local", help="$LOCAL (old version)")
+    s.add_argument("remote", help="$REMOTE (new version)")
+    s.add_argument("path", nargs="?", help="$MERGED (the file's name in the repository)")
+    s.add_argument("--cli", action="store_true", help="print the changes instead of opening the GUI")
+    s.add_argument("--no-browser", action="store_true", help="print the GUI address instead of opening it")
+    s.set_defaults(fn=cmd_difftool)
     s = sub.add_parser("install", help="configure git drivers")
     s.add_argument("--global", dest="glob", action="store_true")
     s.add_argument("--repo", default=None)
@@ -460,13 +473,13 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("-o", "--output")
     s.set_defaults(fn=cmd_pr_report)
 
-    s = sub.add_parser("lint", help="check workbooks for broken references, errors, hard-coded values")
+    s = sub.add_parser("lint", help="check workbooks, documents, databases and data files (see docs)")
     s.add_argument("files", nargs="*")
-    s.add_argument("--staged", action="store_true", help="check staged workbooks (pre-commit)")
+    s.add_argument("--staged", action="store_true", help="check staged files (pre-commit)")
     s.add_argument("--repo", default=".")
     s.add_argument("--strict", action="store_true", help="warnings also fail")
-    s.add_argument("--disable", action="append", choices=["broken-reference", "error-value", "external-link",
-                                                         "hardcoded-value", "formula-replaced"])
+    from binarygit.services.lint import RULES as LINT_RULES
+    s.add_argument("--disable", action="append", choices=list(LINT_RULES), help="skip a rule (repeatable)")
     s.add_argument("--format", choices=["text", "json"], default="text")
     s.set_defaults(fn=cmd_lint)
 

@@ -67,6 +67,10 @@ def install(scope: str = "local", repo: str | None = None, command: str | None =
         (f"diff.{DRIVER}.cachetextconv", "true"),
         (f"merge.{DRIVER}.name", "Binary Git Merge"),
         (f"merge.{DRIVER}.driver", f"{cmd} merge-driver %O %A %B %P"),
+        # git mergetool / difftool --tool=binarygit (GUI in the browser; --cli for the terminal)
+        (f"mergetool.{DRIVER}.cmd", f'{cmd} mergetool "$BASE" "$LOCAL" "$REMOTE" "$MERGED"'),
+        (f"mergetool.{DRIVER}.trustExitCode", "true"),
+        (f"difftool.{DRIVER}.cmd", f'{cmd} difftool "$LOCAL" "$REMOTE" "$MERGED"'),
     ]
     for key, value in settings:
         r = _git(["config", *flag, key, value], repo, git)
@@ -109,7 +113,7 @@ def write_attributes(attr_file: Path, patterns: list[str]) -> list[str]:
 def uninstall(scope: str = "local", repo: str | None = None, git: str = "git") -> list[str]:
     flag = ["--global"] if scope == "global" else ["--local"]
     actions = []
-    for section in (f"diff.{DRIVER}", f"merge.{DRIVER}"):
+    for section in (f"diff.{DRIVER}", f"merge.{DRIVER}", f"mergetool.{DRIVER}", f"difftool.{DRIVER}"):
         r = _git(["config", *flag, "--remove-section", section], repo, git)
         if r.returncode == 0:
             actions.append(f"removed [{section.replace('.', ' ', 1)}] from {scope} config")
@@ -124,5 +128,6 @@ def status(repo: str | None = None, git: str = "git") -> dict:
         "git": shutil.which(git) or git,
         "textconv": get(f"diff.{DRIVER}.textconv"),
         "merge_driver": get(f"merge.{DRIVER}.driver"),
+        "mergetool": get(f"mergetool.{DRIVER}.cmd"),
         "configured": bool(get(f"merge.{DRIVER}.driver")),
     }
