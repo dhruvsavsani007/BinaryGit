@@ -10,7 +10,7 @@ from pathlib import Path
 DEFAULT_PATTERNS = ["*.xlsx", "*.xlsm", "*.xltx", "*.xltm", "*.xls", "*.xlsb"]
 DRIVER = "binarygit"
 
-# --formats groups.  Text formats (json, xml) only get the merge driver: Git's
+# --formats groups.  Text formats (json, yaml, toml, xml) only get the merge driver: Git's
 # own line diff stays, BinaryGit replaces the line-based merge.
 FORMAT_PATTERNS: dict[str, list[str]] = {
     "excel": DEFAULT_PATTERNS,
@@ -20,9 +20,11 @@ FORMAT_PATTERNS: dict[str, list[str]] = {
     "parquet": ["*.parquet"],
     "csv": ["*.csv", "*.tsv"],
     "json": ["*.json"],
+    "yaml": ["*.yaml", "*.yml"],
+    "toml": ["*.toml"],
     "xml": ["*.csproj", "*.vbproj", "*.fsproj", "*.props", "*.targets", "*.resx", "*.xaml"],
 }
-MERGE_ONLY = {"csv", "json", "xml"}
+MERGE_ONLY = {"csv", "json", "yaml", "toml", "xml"}
 DEFAULT_FORMATS = ["excel", "word", "powerpoint"]
 
 

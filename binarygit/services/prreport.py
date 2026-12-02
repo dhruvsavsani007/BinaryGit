@@ -16,7 +16,8 @@ LABELS = {
     "excel": ("Workbook", "Sheet", "Cell"), "xls": ("Workbook", "Sheet", "Cell"), "xlsb": ("Workbook", "Sheet", "Cell"),
     "csv": ("File", "Table", "Cell"), "word": ("Document", "Section", "Paragraph"),
     "powerpoint": ("Presentation", "Slide", "Shape"), "sqlite": ("Database", "Table", "Row"),
-    "parquet": ("File", "Table", "Row"), "json": ("File", "", "Path"), "xml": ("File", "", "Element"),
+    "parquet": ("File", "Table", "Row"), "json": ("File", "", "Path"), "yaml": ("File", "", "Path"),
+    "toml": ("File", "", "Path"), "xml": ("File", "", "Element"),
 }
 
 

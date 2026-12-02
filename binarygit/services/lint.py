@@ -36,7 +36,7 @@ from binarygit.formats.excel.refs import ref as a1
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"   # git's empty tree (repository without commits)
 ERROR_VALUES = {"#DIV/0!", "#NAME?", "#VALUE!", "#REF!", "#NUM!", "#NULL!"}
 EXCEL_RULES = ("broken-reference", "error-value", "external-link", "hardcoded-value", "formula-replaced")
-OPT_IN = {"json", "xml", "csv"}        # text formats: checked by --staged only when attributed to BinaryGit
+OPT_IN = {"json", "yaml", "toml", "xml", "csv"}   # text formats: checked by --staged only when attributed to BinaryGit
 LINTED = {"excel", "word", "powerpoint", "sqlite"} | OPT_IN
 
 

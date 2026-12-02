@@ -66,7 +66,7 @@ git clone <this repository> binarygit && cd binarygit
 python -m venv .venv
 .venv/Scripts/activate            # Windows (bash: source .venv/Scripts/activate)
 # source .venv/bin/activate       # macOS / Linux
-pip install -e ".[legacy,parquet,dev]"   # legacy = .xls/.xlsb readers, parquet = pyarrow, dev = test tools
+pip install -e ".[legacy,parquet,yaml,toml,dev]"   # legacy = .xls/.xlsb, parquet = pyarrow, yaml/toml = merge, dev = tests
 
 # build the web UI (output goes to binarygit/server/static)
 cd frontend && npm install && npm run build && cd ..
@@ -146,13 +146,14 @@ cd demo-repos/cell-conflicts && git merge feature && binarygit serve --repo .
 | `.pptx`, `.pptm`, `.potx` | Slides added / removed / moved, shape text, moved or resized shapes, speaker notes | Slide-, shape-, paragraph- and word-level three-way (colliding new slide/shape ids renumbered, with animations and connectors) |
 | `.sqlite`, `.sqlite3`, `.db`, `.db3` | Schema and rows by primary key | Row- and cell-level three-way; schema objects by name |
 | `.json`, `.ipynb`, `.geojson` | Paths (`$.a.b[2]`) | Key- and item-level three-way, layout kept |
+| `.yaml`, `.yml`, `.toml` (merge needs `binarygit[yaml]` / `binarygit[toml]`) | Paths, with line numbers | Key- and item-level three-way; comments, quoting and every untouched line of ours kept |
 | `.xml`, `.csproj`, `.props`, `.resx`, `.svg` … | Elements and attributes | Element-level three-way (items aligned by `Include`, `id`, `name` …) |
 | `.parquet` (needs `pyarrow`) | Schema and rows (by key column) | One side, or choose |
 | `.csv`, `.tsv` | Cell-level with row alignment | Cell-level three-way |
 | `.xls`, `.xlsb` | Values (via xlrd / pyxlsb) | Refused (reported as conflict) |
 | Anything else | Size/hash | Only when one side is unchanged |
 
-Git already merges JSON and XML line by line; `binarygit install --formats json,xml`
+Git already merges JSON, YAML, TOML and XML line by line; `binarygit install --formats json,yaml,toml,xml`
 replaces only the *merge* for them (two branches adding a key or a
 `PackageReference` no longer conflict) and keeps Git's own line diff.
 

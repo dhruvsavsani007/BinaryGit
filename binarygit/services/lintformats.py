@@ -10,8 +10,8 @@ SQLite
   foreign-key        (error)    rows violate a foreign key
   wal-not-checkpointed (error)  a non-empty "-wal" file next to the database holds changes
                                 that are not in the committed file
-JSON / XML / CSV
-  invalid            (error)    the file does not parse (JSON, XML)
+JSON / YAML / TOML / XML / CSV
+  invalid            (error)    the file does not parse (JSON, YAML, TOML, XML)
   duplicate-key      (warning)  a JSON object repeats a key (only the last value counts)
   conflict-marker    (error)    leftover <<<<<<< / >>>>>>> lines from a merge
   ragged-rows        (warning)  CSV rows with a different number of fields than the header
@@ -38,7 +38,8 @@ def _f(rule, sev, path, msg, sheet=None, ref=None):
 
 
 def lint_other(kind: str, data: bytes, path: str, repo_root: Path | None, rules: set[str]) -> list:
-    fn = {"word": _office, "powerpoint": _office, "sqlite": _sqlite, "json": _json, "xml": _xml, "csv": _csv}.get(kind)
+    fn = {"word": _office, "powerpoint": _office, "sqlite": _sqlite, "json": _json, "xml": _xml, "csv": _csv,
+          "yaml": _structured, "toml": _structured}.get(kind)
     if fn is None:
         return []
     try:
@@ -210,6 +211,21 @@ def _jsonc_ok(data: bytes) -> bool:
         return True
     except ValueError:
         return False
+
+
+def _structured(kind, data: bytes, path: str, _root) -> list:
+    """YAML / TOML: conflict markers, then does it parse."""
+    from binarygit.core.registry import find_plugin
+    out = _markers(data, path)
+    if out:
+        return out
+    try:
+        find_plugin(path, data)._values(data)
+    except BinaryGitError as exc:
+        if "optional package" in str(exc):
+            return []                 # no parser installed: nothing to check
+        return [_f("invalid", "error", path, f"not valid {kind.upper()}: {exc}")]
+    return []
 
 
 def _xml(_kind, data: bytes, path: str, _root) -> list:

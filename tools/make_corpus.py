@@ -471,6 +471,50 @@ def db_wal() -> bytes:
     return _db("CREATE TABLE notes(id INTEGER PRIMARY KEY, title TEXT, body TEXT);" + _rows("notes", 30, 4, "itt"), wal=True)
 
 
+YAML_TEXT = b"""# deployment settings
+service: web          # public name
+replicas: 3
+image:
+  repository: example.invalid/web
+  tag: "1.4.2"
+env:
+    - name: MODE
+      value: production
+    - name: WORKERS
+      value: "4"
+ports: [80, 443]
+---
+# second document
+kind: config
+data:
+  feature_x: true
+  limit: 100
+"""
+
+TOML_TEXT = b"""# project metadata
+[project]
+name = "corpus-app"     # never rename
+version = "2.0.1"
+dependencies = [
+    "alpha>=1",
+    "beta>=2",
+]
+
+[tool.lint]
+line-length = 110
+select = ["E", "F"]
+
+[[servers]]
+name = "one"
+port = 8001
+
+[[servers]]
+name = "two"
+port = 8002
+"""
+
+TEXT = {"cfg_app.yaml": lambda: YAML_TEXT, "cfg_project.toml": lambda: TOML_TEXT}
+
 SQLITE = {"db_app.sqlite": db_app, "db_keys.db": db_keys, "db_blobs_triggers.sqlite3": db_blobs_triggers, "db_wal.db": db_wal}
 
 
@@ -488,7 +532,7 @@ def main(argv=None) -> int:
     out = Path(a.outdir)
     out.mkdir(parents=True, exist_ok=True)
     written = []
-    for group in (EXCEL, WORD, POWERPOINT, SQLITE):
+    for group in (EXCEL, WORD, POWERPOINT, SQLITE, TEXT):
         for name, make in group.items():
             (out / name).write_bytes(make())
             written.append(name)

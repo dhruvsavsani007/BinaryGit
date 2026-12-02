@@ -25,8 +25,9 @@ def _builtin() -> list[FormatPlugin]:
     from binarygit.formats.ooxml.powerpoint import PowerPointPlugin
     from binarygit.formats.sqlite_plugin import SqlitePlugin
     from binarygit.formats.parquet_plugin import ParquetPlugin
+    from binarygit.formats.yamltoml import TomlPlugin, YamlPlugin
     return [ExcelPlugin(), XlsPlugin(), XlsbPlugin(), CsvPlugin(), WordPlugin(), PowerPointPlugin(), SqlitePlugin(),
-            ParquetPlugin(), JsonPlugin(), XmlPlugin(), OpaquePlugin()]
+            ParquetPlugin(), JsonPlugin(), YamlPlugin(), TomlPlugin(), XmlPlugin(), OpaquePlugin()]
 
 
 def plugins() -> list[FormatPlugin]:
