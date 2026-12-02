@@ -1,6 +1,6 @@
 """Regression harness for the Word / PowerPoint merge on real documents.
 
-    python tools/corpus_office.py [--libreoffice] DIR_OR_FILES...
+    python tools/corpus_office.py [--libreoffice] [--strict] DIR_OR_FILES...
 
 For every .docx / .pptx: ours edits a paragraph near the start, theirs edits
 one near the end and inserts a new paragraph after it.  The merge must be
@@ -142,6 +142,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("paths", nargs="+")
     ap.add_argument("--libreoffice", action="store_true")
+    ap.add_argument("--strict", action="store_true", help="a skipped file is a failure")
     a = ap.parse_args()
     files: list[Path] = []
     for p in map(Path, a.paths):
@@ -157,7 +158,7 @@ def main():
         counts[status] = counts.get(status, 0) + 1
         print(f"{status:4} {f.name} ({time.perf_counter() - t:.1f}s): {msg}", flush=True)
     print(f"\n{counts} in {time.perf_counter() - t0:.0f}s")
-    sys.exit(1 if counts.get("FAIL") else 0)
+    sys.exit(1 if counts.get("FAIL") or not files or (a.strict and counts.get("skip")) else 0)
 
 
 if __name__ == "__main__":

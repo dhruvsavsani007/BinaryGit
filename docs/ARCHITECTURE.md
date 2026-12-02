@@ -84,7 +84,7 @@ frontend/                    React + TypeScript single-page app
 tests/                       pytest suite (unit tests + real Git repositories)
 examples/                    gitattributes / gitconfig samples, demo repository generator
 scripts/                     per-user installers (install.ps1, install.sh)
-tools/                       corpus harnesses, UI check, benchmark, standalone build (build_exe.py)
+tools/                       corpus generator + harnesses, UI check, benchmark, standalone build (build_exe.py)
 ```
 
 The layers map onto the requested components:

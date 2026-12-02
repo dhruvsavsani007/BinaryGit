@@ -1,6 +1,6 @@
 """Run BinaryGit against a folder of real-world workbooks.
 
-    python tools/corpus_check.py <folder> [--libreoffice] [--json report.json]
+    python tools/corpus_check.py <folder> [--libreoffice] [--strict] [--json report.json]
 
 The files are only read.  For each workbook the harness:
 
@@ -34,7 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from binarygit.core.errors import BinaryGitError  # noqa: E402
 from binarygit.core.registry import find_plugin  # noqa: E402
 from binarygit.formats.excel.parser import load_workbook  # noqa: E402
-from binarygit.formats.excel.refs import parse_ref  # noqa: E402
+from binarygit.formats.excel.refs import parse_range, parse_ref  # noqa: E402
 
 # any constant (non-formula) cell element: <c r="B2" s="3" t="s"><v>5</v></c>
 _CELL = re.compile(rb'<((?:\w+:)?)c r="([A-Z]{1,3}\d+)"([^>]*?)(?<!/)>(.*?)</\1c>', re.S)
@@ -69,8 +69,13 @@ def numeric_cells(wb, data: bytes) -> list[tuple[str, str, str]]:
     for s in wb.sheets:
         if s.kind != "worksheet" or not s.part or s.part not in parts:
             continue
+        # cells inside an array formula hold its cached results (LibreOffice writes them as constants)
+        arrays = [parse_range(c.fattrs["ref"]) for c in s.cells.values() if c.fkind == "array" and c.fattrs.get("ref")]
         for m in _CELL.finditer(parts[s.part]):
             if _is_constant(m):
+                r, c = parse_ref(m.group(2).decode())
+                if any(r1 <= r <= r2 and c1 <= c <= c2 for r1, c1, r2, c2 in arrays):
+                    continue
                 found.append((s.name, s.part, m.group(2).decode()))
     return found
 
@@ -180,6 +185,7 @@ def main(argv=None) -> int:
     ap.add_argument("folder")
     ap.add_argument("--libreoffice", action="store_true", help="also verify merged output with LibreOffice")
     ap.add_argument("--json", help="write the detailed report here")
+    ap.add_argument("--strict", action="store_true", help="fail unless every file is fully checked (no rejections)")
     a = ap.parse_args(argv)
     files = sorted(p for p in Path(a.folder).iterdir()
                    if p.suffix.lower() in (".xlsx", ".xlsm", ".xls", ".xlsb") and not p.name.startswith("~$"))
@@ -200,7 +206,8 @@ def main(argv=None) -> int:
     print("summary:", summary)
     if a.json:
         Path(a.json).write_text(json.dumps(results, indent=2, default=str), encoding="utf-8")
-    return 0 if all(r["status"] in ("ok", "rejected") for r in results) else 1
+    good = ("ok",) if a.strict else ("ok", "rejected")
+    return 0 if results and all(r["status"] in good for r in results) else 1
 
 
 if __name__ == "__main__":

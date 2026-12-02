@@ -162,9 +162,10 @@ New formats are plugins (`binarygit.plugins` entry point). See
 ```bash
 pytest                        # unit tests + end-to-end tests against real Git repositories
 ruff check binarygit tests tools
-python tools/corpus_check.py <folder-of-workbooks> [--libreoffice]   # real-world corpus check (keep corpora out of the repo)
-python tools/corpus_office.py <folder-of-docx-pptx> [--libreoffice]  # same for Word / PowerPoint
-python tools/corpus_sqlite.py <folder-of-databases>
+python tools/make_corpus.py corpus-out [--libreoffice]   # shareable synthetic corpus (CI runs the checks below on it)
+python tools/corpus_check.py <folder-of-workbooks> [--libreoffice] [--strict]   # real-world corpus check (keep real corpora out of the repo)
+python tools/corpus_office.py [--libreoffice] [--strict] <folder-of-docx-pptx>  # same for Word / PowerPoint
+python tools/corpus_sqlite.py [--strict] <folder-of-databases>
 python tools/ui_check.py      # browser checks of the GUI (Playwright)
 cd frontend && npm run dev    # GUI dev server (proxies /api to binarygit serve on :8765)
 pip install pyinstaller && python tools/build_exe.py   # standalone build in dist/

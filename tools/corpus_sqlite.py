@@ -1,6 +1,6 @@
 """Regression harness for the SQLite plugin on real databases.
 
-    python tools/corpus_sqlite.py DIR_OR_FILES...
+    python tools/corpus_sqlite.py [--strict] DIR_OR_FILES...
 
 For each database: read, textconv, diff against itself (must be identical),
 then ours edits one row and theirs edits another and deletes a third; the
@@ -84,8 +84,10 @@ def check(path: Path) -> tuple[str, str]:
 
 
 def main():
+    args = sys.argv[1:]
+    strict = "--strict" in args  # a skipped database is a failure
     files: list[Path] = []
-    for p in map(Path, sys.argv[1:]):
+    for p in map(Path, [x for x in args if x != "--strict"]):
         files += sorted(x for x in p.iterdir() if x.suffix.lower() in (".sqlite", ".sqlite3", ".db", ".db3")) if p.is_dir() else [p]
     counts: dict[str, int] = {}
     for f in files:
@@ -97,7 +99,7 @@ def main():
         counts[status] = counts.get(status, 0) + 1
         print(f"{status:4} {f.name} ({time.perf_counter() - t0:.1f}s): {msg}", flush=True)
     print(counts)
-    sys.exit(1 if counts.get("FAIL") else 0)
+    sys.exit(1 if counts.get("FAIL") or not files or (strict and counts.get("skip")) else 0)
 
 
 if __name__ == "__main__":

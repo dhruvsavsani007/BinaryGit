@@ -35,6 +35,51 @@ jobs:
       - name: Tests
         run: python -m pytest -p no:warnings
 
+  corpus:
+    # synthetic, shareable files (tools/make_corpus.py); on Ubuntu also LibreOffice-written copies
+    name: corpus (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    env:
+      # also open every merged result in LibreOffice where it is installed
+      LO: ${{ matrix.os == 'ubuntu-latest' && '--libreoffice' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install LibreOffice
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libreoffice-calc-nogui libreoffice-writer-nogui libreoffice-impress-nogui
+      - name: Install
+        run: python -m pip install -e ".[dev]" pillow
+      - name: Generate the corpus
+        shell: bash
+        run: python tools/make_corpus.py corpus-out $LO
+      - name: Excel
+        shell: bash
+        run: python tools/corpus_check.py corpus-out --strict --json corpus-excel.json $LO
+      - name: Word and PowerPoint
+        shell: bash
+        run: python tools/corpus_office.py --strict $LO corpus-out
+      - name: SQLite
+        run: python tools/corpus_sqlite.py --strict corpus-out
+      - name: Keep the report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: corpus-${{ matrix.os }}
+          path: |
+            corpus-out
+            corpus-excel.json
+
   frontend:
     name: frontend (type-check + build)
     runs-on: ubuntu-latest
