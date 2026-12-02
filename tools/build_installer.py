@@ -3,7 +3,7 @@
     python tools/build_exe.py                 # first: dist/binarygit/
     python tools/build_installer.py [--iscc PATH\\TO\\ISCC.exe] [--sign "signtool sign ... $f"]
 
-Output: dist/binarygit-<version>-setup.exe.  ISCC.exe is looked up with
+Output: dist/binarygit-<version>-setup.exe (Inno Setup 6 or 7).  ISCC.exe is looked up with
 --iscc, the ISCC environment variable, PATH and the usual install folders.
 
 Signing: ``--sign`` (or the BINARYGIT_SIGN environment variable) is a command
@@ -27,8 +27,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-CANDIDATES = [r"C:\Program Files (x86)\Inno Setup 6\ISCC.exe", r"C:\Program Files\Inno Setup 6\ISCC.exe",
-              str(Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Inno Setup 6" / "ISCC.exe")]
+CANDIDATES = [str(base / f"Inno Setup {v}" / "ISCC.exe") for v in (7, 6)
+              for base in (Path(r"C:\Program Files (x86)"), Path(r"C:\Program Files"),
+                           Path(os.environ.get("LOCALAPPDATA", "")) / "Programs")]
 
 
 def find_iscc(explicit: str | None) -> str | None:

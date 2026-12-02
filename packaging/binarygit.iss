@@ -80,27 +80,38 @@ begin
   Result := Pos(';' + Uppercase(Dir) + ';', ';' + Uppercase(Paths) + ';') > 0;
 end;
 
+{ Add and remove are exact inverses: a PATH that ends with ';' keeps doing so. }
 procedure AddToPath(Dir: String);
 var
   Paths: String;
 begin
   if not RegQueryStringValue(EnvRoot, EnvKey, 'Path', Paths) then Paths := '';
   if PathContains(Paths, Dir) then exit;
-  if (Paths <> '') and (Copy(Paths, Length(Paths), 1) <> ';') then Paths := Paths + ';';
-  RegWriteExpandStringValue(EnvRoot, EnvKey, 'Path', Paths + Dir);
+  if Paths = '' then
+    Paths := Dir
+  else if Copy(Paths, Length(Paths), 1) = ';' then
+    Paths := Paths + Dir + ';'
+  else
+    Paths := Paths + ';' + Dir;
+  RegWriteExpandStringValue(EnvRoot, EnvKey, 'Path', Paths);
 end;
 
 procedure RemoveFromPath(Dir: String);
 var
   Paths: String;
-  P: Integer;
+  P, L: Integer;
 begin
   if not RegQueryStringValue(EnvRoot, EnvKey, 'Path', Paths) then exit;
-  Paths := ';' + Paths + ';';
-  P := Pos(';' + Uppercase(Dir) + ';', Uppercase(Paths));
+  { position of the entry in Paths (the search string has one extra leading ';') }
+  P := Pos(';' + Uppercase(Dir) + ';', ';' + Uppercase(Paths) + ';');
   if P = 0 then exit;
-  Delete(Paths, P, Length(Dir) + 1);
-  Paths := Copy(Paths, 2, Length(Paths) - 2);
+  L := Length(Dir);
+  if (P + L <= Length(Paths)) and (Copy(Paths, P + L, 1) = ';') then
+    Delete(Paths, P, L + 1)          { the entry and the ';' after it }
+  else if P > 1 then
+    Delete(Paths, P - 1, L + 1)      { last entry: the ';' before it and the entry }
+  else
+    Delete(Paths, P, L);             { the only entry }
   RegWriteExpandStringValue(EnvRoot, EnvKey, 'Path', Paths);
 end;
 
