@@ -13,6 +13,7 @@ import * as path from "path";
 import * as vscode from "vscode";
 import {
   binarygitHome,
+  findInstalled,
   conflictedSupported,
   isSupported,
   parseLauncherOutput,
@@ -71,14 +72,25 @@ export async function ensureServer(): Promise<string> {
   const known = readServerState(binarygitHome());
   if (known && (await ping(known))) return known;
   const { command } = config();
-  output().appendLine(`starting: ${command} gui --no-browser`);
-  let out: string;
-  try {
-    out = await run(command, ["gui", "--no-browser"]);
-  } catch (e) {
+  // the configured command, then the installers' folders (VS Code keeps the PATH it was started with)
+  const installed = findInstalled();
+  const tries = [command, ...(installed && installed !== command ? [installed] : [])];
+  let out: string | undefined;
+  let firstError = "";
+  for (const cmd of tries) {
+    output().appendLine(`starting: ${cmd} gui --no-browser`);
+    try {
+      out = await run(cmd, ["gui", "--no-browser"]);
+      break;
+    } catch (e) {
+      firstError ||= (e as Error).message;
+      output().appendLine(`  failed: ${(e as Error).message}`);
+    }
+  }
+  if (out === undefined) {
     throw new Error(
-      `Could not start BinaryGit with "${command}" (${(e as Error).message}). Install it (pip install binarygit, ` +
-        `or the Windows installer) or set "binarygit.command" to its full path.`,
+      `Could not start BinaryGit with "${command}" (${firstError}). Install it (the Windows installer, or ` +
+        `pipx install binarygit) or set "binarygit.command" to its full path.`,
     );
   }
   output().appendLine(out.trim());

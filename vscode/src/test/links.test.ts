@@ -3,7 +3,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { test } from "node:test";
-import { binarygitHome, conflictedSupported, isSupported, parseLauncherOutput, readServerState, relativeTo, viewLink } from "../links";
+import { binarygitHome, conflictedSupported, findInstalled, installCandidates, isSupported, parseLauncherOutput, readServerState, relativeTo, viewLink } from "../links";
 
 test("supported files", () => {
   assert.ok(isSupported("Budget.XLSX"));
@@ -44,4 +44,14 @@ test("relative paths and conflicts", () => {
   assert.equal(relativeTo(root, path.join(root, "a", "b.xlsx")), "a/b.xlsx");
   assert.equal(relativeTo(root, path.join(os.tmpdir(), "elsewhere.xlsx")), null);
   assert.deepEqual(conflictedSupported("budget.xlsx\r\nREADME.md\nslides/deck.pptx\n\n"), ["budget.xlsx", "slides/deck.pptx"]);
+});
+
+test("installed copies are found without PATH", () => {
+  const env = { LOCALAPPDATA: "C:/Users/me/AppData/Local", ProgramFiles: "C:/Program Files", USERPROFILE: "C:/Users/me" };
+  const c = installCandidates(env, "win32");
+  assert.equal(c[0], path.join("C:/Users/me/AppData/Local", "Programs", "BinaryGit", "binarygit.exe"));
+  assert.ok(c.includes(path.join("C:/Program Files", "BinaryGit", "binarygit.exe")));
+  assert.equal(findInstalled((p) => p === c[1], env, "win32"), c[1]);
+  assert.equal(findInstalled(() => false, env, "win32"), null);
+  assert.ok(installCandidates({ HOME: "/home/me" }, "linux").includes("/usr/bin/binarygit"));
 });

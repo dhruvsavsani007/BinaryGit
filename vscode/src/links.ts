@@ -36,6 +36,31 @@ export function readServerState(home: string): string | null {
   }
 }
 
+/**
+ * Where the BinaryGit installers put the program, in the order to try when
+ * the command is not on PATH (VS Code keeps the PATH it was started with, so
+ * a BinaryGit installed while VS Code was open is not found there).
+ */
+export function installCandidates(env: NodeJS.ProcessEnv = process.env, platform: string = process.platform): string[] {
+  if (platform === "win32") {
+    const out: string[] = [];
+    for (const base of [env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, "Programs"), env.ProgramFiles, env["ProgramFiles(x86)"]]) {
+      if (base) out.push(path.join(base, "BinaryGit", "binarygit.exe"));
+    }
+    if (env.USERPROFILE) out.push(path.join(env.USERPROFILE, ".local", "bin", "binarygit.exe"));      // pipx
+    return out;
+  }
+  const home = env.HOME ?? os.homedir();
+  return ["/usr/bin/binarygit", "/opt/binarygit/binarygit", "/opt/homebrew/bin/binarygit", "/usr/local/bin/binarygit",
+          path.join(home, ".local", "bin", "binarygit")];
+}
+
+/** The first existing installed BinaryGit, or null. */
+export function findInstalled(exists: (p: string) => boolean = fs.existsSync, env: NodeJS.ProcessEnv = process.env,
+                              platform: string = process.platform): string | null {
+  return installCandidates(env, platform).find((p) => exists(p)) ?? null;
+}
+
 /** The address printed by ``binarygit gui`` ("running in the background: URL" / "already running: URL"). */
 export function parseLauncherOutput(out: string): string | null {
   const m = /(https?:\/\/127\.0\.0\.1:\d+\/)/.exec(out);
