@@ -2,7 +2,7 @@
   "name": "binarygit",
   "displayName": "BinaryGit",
   "description": "Resolve Git conflicts in Excel, Word, PowerPoint, LibreOffice, SQLite, Parquet and image files with BinaryGit's cell-by-cell merge and diff views.",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "publisher": "binarygit",
   "license": "MIT",
   "icon": "media/icon.png",
