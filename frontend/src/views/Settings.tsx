@@ -140,6 +140,25 @@ export function SettingsView() {
                   <dt>BinaryGit</dt>
                   <dd className="mono">v{health.version}</dd>
                 </div>
+                {health.can_quit && (
+                  <div className="kv-row">
+                    <dt>Running</dt>
+                    <dd>
+                      in the background (no console window){" "}
+                      <button
+                        className="btn-sm"
+                        onClick={() =>
+                          api.quitApp().then(
+                            () => toast("success", "BinaryGit stopped - you can close this tab"),
+                            (e) => error(e, "Quit"),
+                          )
+                        }
+                      >
+                        Quit BinaryGit
+                      </button>
+                    </dd>
+                  </div>
+                )}
                 <div className="kv-row">
                   <dt>git</dt>
                   <dd className="mono">{health.git.git}</dd>

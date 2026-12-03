@@ -297,6 +297,21 @@ try:
         page.locator(".res-badge.res-both").wait_for(timeout=15000)
         check("'Keep both' resolves the conflict", page.locator(".res-badge.res-both").count() == 1)
         page.screenshot(path=str(OUT / "10_keep_both.png"), full_page=False)
+        # Phase 14: merged-result preview for a non-Excel file, against ours then theirs
+        page.get_by_text("Preview merged result").click()
+        page.locator(".result-diff").wait_for(timeout=30000)
+        page.wait_for_function("() => (document.querySelector('.result-diff')?.innerText || '').includes('merged result')",
+                               timeout=30000)
+        txt = " ".join(page.locator(".result-diff").inner_text().split())
+        # keep both -> tags [a, y, x, b]: against ours ([a, y, b]) the result adds tags[2]
+        check("JSON merged-result preview shows the change against ours", "1 change" in txt and "$.tags[2] added" in txt,
+              txt[:300])
+        page.locator(".result-diff").get_by_role("tab").nth(1).click()
+        # against theirs ([a, x, b]) the result adds tags[1]
+        page.wait_for_function("() => (document.querySelector('.result-diff')?.innerText || '').includes('$.tags[1]')",
+                               timeout=30000)
+        check("merged-result preview switches to theirs", True)
+        page.screenshot(path=str(OUT / "10b_result_preview.png"), full_page=False)
         b.close()
 finally:
     srv.terminate()

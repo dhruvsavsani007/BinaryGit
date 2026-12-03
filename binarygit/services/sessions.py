@@ -289,6 +289,31 @@ class SessionManager:
             d["size"] = len(data)
             return d
 
+    def result_diff(self, sid: str, against: str = "ours") -> dict:
+        """The merged file as it would be written now (unresolved conflicts
+        keep ours provisionally), compared with ours, theirs or base by the
+        format's own diff - the merged-result preview of every format."""
+        from binarygit.core.registry import find_plugin
+        e = self.get(sid)
+        names = {"base": 0, "ours": 1, "theirs": 2}
+        if against not in names:
+            raise BinaryGitError("compare the result with ours, theirs or base")
+        with self._lock:
+            data = e.session.build_output(allow_unresolved=True)
+            unresolved = len(e.session.unresolved)
+        inputs = e.inputs or (None, None, None)
+        old = inputs[names[against]] if len(inputs) == 3 else None
+        if old is None and against == "base":
+            raise BinaryGitError("there is no common ancestor to compare with")
+        plugin = find_plugin(e.path, data)
+        label = e.labels.get(against) or against
+        fd = plugin.diff(old, data, e.path, label, "merged result")
+        d = fd.to_dict()
+        d["unresolved"] = unresolved
+        d["against"] = against
+        d["size"] = len(data)
+        return d
+
     def build(self, sid: str) -> bytes:
         e = self.get(sid)
         with self._lock:

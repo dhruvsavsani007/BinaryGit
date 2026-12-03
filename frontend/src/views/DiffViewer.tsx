@@ -244,7 +244,7 @@ export function DiffViewer() {
   );
 }
 
-function DiffBody({ data, req, uploadName }: { data: FileDiff; req: DiffParams | null; uploadName: string | null }) {
+export function DiffBody({ data, req, uploadName }: { data: FileDiff; req: DiffParams | null; uploadName: string | null }) {
   const sheets = useMemo(() => (data.view.kind === "grid" && Array.isArray(data.view.sheets) ? data.view.sheets : []), [data]);
   const indexes = useMemo(() => sheets.map(buildIndex), [sheets]);
   const isDoc = data.view.kind === "document";

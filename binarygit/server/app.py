@@ -147,7 +147,28 @@ class UploadMerge(BaseModel):
 def health():
     from binarygit.git.install import status
     return {"version": __version__, "plugins": [p.info() for p in plugins()],
-            "default_repo": DEFAULT_REPO["path"], "git": status(DEFAULT_REPO["path"])}
+            "default_repo": DEFAULT_REPO["path"], "git": status(DEFAULT_REPO["path"]),
+            "can_quit": bool(QUIT_HANDLERS)}
+
+
+# set by the windowless launcher (binarygit gui): how to stop this process
+QUIT_HANDLERS: list = []
+
+
+@app.get("/api/ping")
+def ping():
+    """Cheap liveness check (the launcher uses it to find a running BinaryGit)."""
+    return {"app": "binarygit", "version": __version__, "can_quit": bool(QUIT_HANDLERS)}
+
+
+@app.post("/api/app/quit")
+def quit_app():
+    """Stop a BinaryGit started by ``binarygit gui`` (it has no console to close)."""
+    if not QUIT_HANDLERS:
+        raise HTTPException(400, "This BinaryGit was started from a console: stop it there (Ctrl+C)")
+    for fn in list(QUIT_HANDLERS):
+        threading.Timer(0.3, fn).start()           # answer the request first
+    return {"ok": True}
 
 
 @app.get("/api/settings")
@@ -477,6 +498,12 @@ def session_sheet(sid: str, name: str, side: str = "ours", around: str | None = 
         cells = {k: v for k, v in cells.items() if abs(k[0] - r0) <= radius and abs(k[1] - c0) <= radius}
     return {"name": sheet.name, "side": side, "exists": True,
             "cells": {a1(r, c): cell.to_view() for (r, c), cell in list(cells.items())[:20000]}}
+
+
+@app.get("/api/merge/sessions/{sid}/result-diff")
+def session_result_diff(sid: str, against: str = "ours"):
+    """Any format: the merged file (current choices) diffed against ours / theirs / base."""
+    return manager.result_diff(sid, against)
 
 
 @app.get("/api/merge/sessions/{sid}/result")

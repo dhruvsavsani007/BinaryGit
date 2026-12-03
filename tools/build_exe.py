@@ -45,6 +45,7 @@ def main() -> int:
         "--collect-submodules", "uvicorn",
         "--collect-submodules", "binarygit",
         "--hidden-import", "tkinter", "--hidden-import", "tkinter.filedialog",
+        "--collect-submodules", "pystray",              # tray icon of `binarygit gui` (optional)
         *[x for m in ("pyarrow", "pandas", "pytest", "docx", "pptx", "lxml", "IPython", "matplotlib")
           for x in ("--exclude-module", m)],
     ])

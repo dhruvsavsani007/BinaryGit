@@ -3,6 +3,7 @@ import { api, errMsg } from "../api";
 import { useApp } from "../store";
 import type { Conflict, ConflictFile, Json, MergeSession, MergeState, SheetCells, Validation } from "../types";
 import { Card, CatBadge, Empty, NeedRepo, ValueView, Warnings } from "../components/common";
+import { ResultDiff } from "../components/ResultDiff";
 import { ResultPreview } from "../components/ResultPreview";
 import { a1, cellText, cls, colLetter, isCellRef, parseRef } from "../util";
 
@@ -249,6 +250,7 @@ function SessionView({
   const [showNotes, setShowNotes] = useState(false);
   const [onlyUnresolved, setOnlyUnresolved] = useState(false);
   const [showResult, setShowResult] = useState(false);
+  const [resultMode, setResultMode] = useState<"grid" | "changes">("grid");
   const { repo, refresh } = useApp();
 
   useEffect(() => {
@@ -521,17 +523,25 @@ function SessionView({
         <ConflictGroup key={cat} sid={sid} cat={cat} items={items} busy={busy} run={run} total={session.categories[cat] ?? items.length} labels={session.labels} />
       ))}
 
-      {session.format === "excel" && (
-        <Card
-          title={
-            <span className="clickable" onClick={() => setShowResult((v) => !v)}>
-              {showResult ? "▾" : "▸"} Preview merged result <span className="muted">(updates with every decision)</span>
-            </span>
-          }
-        >
-          {showResult && <ResultPreview session={session} />}
-        </Card>
-      )}
+      <Card
+        title={
+          <span className="clickable" onClick={() => setShowResult((v) => !v)}>
+            {showResult ? "▾" : "▸"} Preview merged result <span className="muted">(updates with every decision)</span>
+          </span>
+        }
+      >
+        {showResult && session.format === "excel" && (
+          <div className="seg result-mode" role="tablist">
+            <button role="tab" aria-selected={resultMode === "grid"} className={cls("btn-sm", resultMode === "grid" && "btn-primary")} onClick={() => setResultMode("grid")}>
+              Merged sheets
+            </button>
+            <button role="tab" aria-selected={resultMode === "changes"} className={cls("btn-sm", resultMode === "changes" && "btn-primary")} onClick={() => setResultMode("changes")}>
+              Changes vs. ours / theirs
+            </button>
+          </div>
+        )}
+        {showResult && (session.format === "excel" && resultMode === "grid" ? <ResultPreview session={session} /> : <ResultDiff session={session} />)}
+      </Card>
 
       <Card
         title={

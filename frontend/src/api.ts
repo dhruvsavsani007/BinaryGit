@@ -105,6 +105,7 @@ export interface DiffParams {
 
 export const api = {
   health: () => get<Health>("/api/health"),
+  quitApp: () => post<{ ok: boolean }>("/api/app/quit"),
   settings: () => get<Settings>("/api/settings"),
   saveSettings: (s: Partial<Settings>) => put<Settings>("/api/settings", s),
   recentRepos: () => get<{ path: string; exists: boolean }[]>("/api/repos/recent"),
@@ -142,6 +143,10 @@ export const api = {
   undo: (sid: string) => post<MergeSession>(`/api/merge/sessions/${encodeURIComponent(sid)}/undo`),
   unresolve: (sid: string, conflict_id: string) =>
     post<MergeSession>(`/api/merge/sessions/${encodeURIComponent(sid)}/unresolve`, { conflict_id }),
+  resultDiff: (sid: string, against: "ours" | "theirs" | "base") =>
+    get<FileDiff & { unresolved: number; against: string; size: number }>(
+      `/api/merge/sessions/${encodeURIComponent(sid)}/result-diff${qs({ against })}`,
+    ),
   result: (sid: string, name?: string | null) =>
     get<MergeResultSheet>(`/api/merge/sessions/${encodeURIComponent(sid)}/result${qs({ name })}`),
   continueOp: (repo: string) => post<{ ok: boolean; output: string; summary: RepoSummary }>("/api/repo/continue", { repo, confirm: true }),

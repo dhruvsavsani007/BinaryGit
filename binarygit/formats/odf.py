@@ -126,7 +126,7 @@ def canonical_auto_styles(root: XNode) -> dict[str, str]:
         new: dict[str, str] = {}
         for d in defs:
             old = d.attrs["style:name"]
-            prefix = re.match(r"[A-Za-z_]*", old).group(0) or "S"
+            prefix = re.match(r"[A-Za-z]*", old).group(0) or "S"      # "T_1a2b..." (already renamed) keeps "T"
             h = hashlib.sha1((d.tag + _canon(d, names)).encode()).hexdigest()[:10]
             new[old] = f"{prefix}_{h}"
             if _no_properties(d):

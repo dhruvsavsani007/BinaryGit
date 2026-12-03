@@ -49,15 +49,18 @@ Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs 
 Source: "binarygit.ico"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\BinaryGit"; Filename: "{app}\binarygit.exe"; Parameters: "serve"; WorkingDir: "{userdocs}"; IconFilename: "{app}\binarygit.ico"; Comment: "Open the BinaryGit window in your browser"
+; "gui": runs in the background without a console window (tray icon: Open / Quit), one instance
+Name: "{group}\BinaryGit"; Filename: "{app}\binarygit.exe"; Parameters: "gui"; WorkingDir: "{userdocs}"; IconFilename: "{app}\binarygit.ico"; Comment: "Open BinaryGit in your browser"; Flags: runminimized
 Name: "{group}\Uninstall BinaryGit"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\BinaryGit"; Filename: "{app}\binarygit.exe"; Parameters: "serve"; WorkingDir: "{userdocs}"; IconFilename: "{app}\binarygit.ico"; Tasks: desktopicon
+Name: "{autodesktop}\BinaryGit"; Filename: "{app}\binarygit.exe"; Parameters: "gui"; WorkingDir: "{userdocs}"; IconFilename: "{app}\binarygit.ico"; Tasks: desktopicon; Flags: runminimized
 
 [Run]
 Filename: "{app}\binarygit.exe"; Parameters: "install --global"; StatusMsg: "Setting up Git..."; Tasks: configuregit; Flags: runhidden
-Filename: "{app}\binarygit.exe"; Parameters: "serve"; Description: "Open BinaryGit now"; WorkingDir: "{userdocs}"; Flags: postinstall nowait skipifsilent unchecked
+Filename: "{app}\binarygit.exe"; Parameters: "gui"; Description: "Open BinaryGit now"; WorkingDir: "{userdocs}"; Flags: postinstall nowait skipifsilent unchecked runhidden
 
 [UninstallRun]
+; stop a BinaryGit running in the background first (its files are in use)
+Filename: "{app}\binarygit.exe"; Parameters: "gui --quit"; Flags: runhidden; RunOnceId: "StopBinaryGit"
 Filename: "{app}\binarygit.exe"; Parameters: "uninstall --global"; Tasks: configuregit; Flags: runhidden; RunOnceId: "GitConfig"
 
 [Code]

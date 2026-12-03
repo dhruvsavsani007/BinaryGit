@@ -85,7 +85,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python -m pip install ".[yaml,toml,image]" pyinstaller
+      - run: python -m pip install ".[yaml,toml,image,tray]" pyinstaller
       - run: python tools/build_exe.py
       - uses: actions/upload-artifact@v4
         with:
@@ -108,7 +108,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python -m pip install ".[yaml,toml,image]" pyinstaller
+      - run: python -m pip install ".[yaml,toml,image,tray]" pyinstaller
       - run: python tools/build_exe.py
       - name: Prepare code signing
         id: cert

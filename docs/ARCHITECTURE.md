@@ -28,6 +28,7 @@ works, and where its limits are.
 ```
 binarygit/
   cli.py                     command-line interface (also the git driver entry point)
+  launcher.py                `binarygit gui`: background server without a console, single instance, tray icon
   core/
     errors.py                user-facing exception hierarchy
     model.py                 format-agnostic data model: Change, FileDiff, Conflict, MergeSession
@@ -430,7 +431,8 @@ All of them share one idea: align, then diff3.
 | 12 | YAML / TOML, LibreOffice formats, Parquet row merge, image diff | Done |
 | 13 | Word-level merge for LibreOffice paragraphs and table cells; row and column alignment for .ods with formula translation; LibreOffice-driven .ods regression harness | Done |
 | 14 | Drawings, charts and threaded comments merged object by object; Parquet without a key column matched by content | Done |
-| Next | Merged-result preview for every format; windowless launcher. Parsing sheets in worker processes was measured and rejected: rebuilding the parsed cells in the main process costs half as much as parsing them, so three versions of one sheet would gain under 10% | Planned |
+| 15 | Merged-result preview for every format (result diffed against ours / theirs / base); windowless launcher with tray icon, single instance and quit | Done |
+| Next | VS Code extension; macOS / Linux installers; Git LFS locking hints. Parsing sheets in worker processes was measured and rejected: rebuilding the parsed cells in the main process costs half as much as parsing them, so three versions of one sheet would gain under 10% | Planned |
 
 ## 8. Writing a plugin
 

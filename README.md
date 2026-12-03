@@ -85,7 +85,8 @@ git diff budget.xlsx         # readable, cell-level text diff
 git merge feature            # files merge automatically when changes are independent
 binarygit cell-history budget.xlsx "Budget!C7"   # every commit that changed one cell
 
-binarygit serve              # GUI at http://127.0.0.1:8765
+binarygit gui                # GUI in the browser; runs in the background (tray icon), no console window
+binarygit serve              # or: GUI at http://127.0.0.1:8765 from this terminal (Ctrl+C stops it)
 ```
 
 When a merge stops on a conflict:
@@ -109,7 +110,8 @@ cd demo-repos/cell-conflicts && git merge feature && binarygit serve --repo .
 
 | Command | Purpose |
 |---|---|
-| `binarygit serve [--repo PATH] [--port 8765]` | Start the GUI/API (localhost only) |
+| `binarygit gui [--repo PATH] [--no-browser] [--quit]` | Open the GUI like an app: started in the background without a console window, one instance per user (a second start opens the browser on the running one), tray icon with *Open* / *Quit* when `pystray` is installed (`binarygit[tray]`; included in the Windows installer). Log: `~/.binarygit/binarygit.log`. `binarygitw` is the same without a console (Windows) |
+| `binarygit serve [--repo PATH] [--port 8765]` | Start the GUI/API in this terminal (localhost only) |
 | `binarygit install [--global] [--formats LIST] [--no-attributes] [--pattern GLOB] [--hook]` | Configure Git drivers (and optionally a pre-commit hook) |
 | `binarygit uninstall [--global]` / `binarygit check` | Remove / inspect the configuration |
 | `binarygit status [--json]` | Binary-aware working tree status |

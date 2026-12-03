@@ -253,6 +253,7 @@ export interface Health {
   plugins: PluginInfo[];
   default_repo: string | null;
   git: { git: string; textconv: string | null; merge_driver: string | null; configured: boolean };
+  can_quit?: boolean;
 }
 
 export interface Settings {

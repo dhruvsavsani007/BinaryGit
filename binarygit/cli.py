@@ -351,6 +351,11 @@ def cmd_check(a) -> int:
     return 0
 
 
+def cmd_gui(a) -> int:
+    from binarygit.launcher import main as launcher_main
+    return launcher_main(a.rest)
+
+
 def cmd_serve(a) -> int:
     from binarygit.server.app import run
     run(host=a.host, port=a.port, repo=a.repo, open_browser=not a.no_browser)
@@ -498,6 +503,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--repo", default=None)
     s.add_argument("--no-browser", action="store_true")
     s.set_defaults(fn=cmd_serve)
+    g = sub.add_parser("gui", add_help=False,
+                       help="open BinaryGit like an app: no console window, one instance, tray icon")
+    g.add_argument("rest", nargs=argparse.REMAINDER)
+    g.set_defaults(fn=cmd_gui)
     return p
 
 
@@ -508,6 +517,9 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:  # noqa: BLE001
             pass
     raw = sys.argv[1:] if argv is None else argv
+    if raw[:1] == ["gui"]:                    # options go to the launcher's own parser
+        from binarygit.launcher import main as launcher_main
+        return launcher_main(raw[1:])
     if raw[:1] == ["_openpyxl-check"]:       # internal: independent workbook read in a second process
         from binarygit.formats.excel.validate import openpyxl_check_main
         return openpyxl_check_main(raw[1:])

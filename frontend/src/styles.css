@@ -2166,3 +2166,9 @@ legend {
 .imgv-stack { position: relative; display: grid; }
 .imgv-stack img { grid-area: 1 / 1; }
 @media (max-width: 800px) { .imgv-pair { grid-template-columns: 1fr; } }
+
+/* merged-result preview (every format) */
+.seg { display: inline-flex; gap: 4px; flex-wrap: wrap; }
+.result-mode { margin-bottom: 8px; }
+.result-diff .toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.result-diff h1 { font-size: 1rem; }
