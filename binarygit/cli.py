@@ -547,6 +547,8 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:  # noqa: BLE001
             pass
     raw = sys.argv[1:] if argv is None else argv
+    if not raw and sys.stdout is None:        # binarygitw.exe without arguments (no console): open the GUI
+        raw = ["gui"]
     if raw[:1] == ["gui"]:                    # options go to the launcher's own parser
         from binarygit.launcher import main as launcher_main
         return launcher_main(raw[1:])

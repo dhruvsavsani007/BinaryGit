@@ -26,7 +26,7 @@ def test_installer_script_is_per_user_and_cleans_up():
     iss = (ROOT / "packaging" / "binarygit.iss").read_text(encoding="utf-8")
     assert "PrivilegesRequired=lowest" in iss                       # no administrator rights needed
     assert re.search(r"^AppId=\{\{[0-9A-F-]{36}\}", iss, re.M)        # fixed id: upgrades replace the old version
-    assert 'Parameters: "gui"' in iss and "runminimized" in iss       # Start menu entry: windowless GUI (Phase 14)
+    assert 'binarygitw.exe"; Parameters: "gui"' in iss                # Start menu entry: windowless GUI, no console
     assert 'Parameters: "gui --quit"' in iss                      # uninstall stops a running copy first
     assert "RemoveFromPath" in iss and "CurUninstallStepChanged" in iss
     assert 'Parameters: "uninstall --global"' in iss                # Git setup undone on uninstall

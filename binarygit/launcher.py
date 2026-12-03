@@ -72,20 +72,45 @@ def _open(url: str, repo: str | None) -> None:
     webbrowser.open(target)
 
 
+CREATE_NEW_PROCESS_GROUP = 0x00000200
+CREATE_NO_WINDOW = 0x08000000
+
+
+def hide_child_consoles() -> None:
+    """Windows: every program this process starts (git, LibreOffice, a second
+    Python) gets no console window - a process without a visible console would
+    otherwise give each of them a window that flashes up and closes."""
+    if os.name != "nt" or getattr(subprocess.Popen, "_binarygit_hidden", False):
+        return
+    original = subprocess.Popen.__init__
+
+    def init(self, *args, **kw):
+        flags = kw.get("creationflags", 0) or 0
+        if not flags & (0x00000008 | 0x00000010):               # unless DETACHED / NEW_CONSOLE was asked for
+            kw["creationflags"] = flags | CREATE_NO_WINDOW
+        original(self, *args, **kw)
+    subprocess.Popen.__init__ = init
+    subprocess.Popen._binarygit_hidden = True
+
+
 def _spawn(argv: list[str]) -> None:
-    """Start ``binarygit gui --foreground ...`` detached, without a console."""
+    """Start ``binarygit gui --foreground ...`` in the background, with a hidden console."""
     if getattr(sys, "frozen", False):
-        cmd = [sys.executable, "gui", "--foreground", "--log", *argv]
+        # the console executable (binarygitw.exe has no console to give its children)
+        exe = Path(sys.executable).with_name("binarygit.exe" if os.name == "nt" else "binarygit")
+        cmd = [str(exe if exe.exists() else sys.executable), "gui", "--foreground", "--log", *argv]
     else:
         exe = sys.executable
-        if os.name == "nt":                        # pythonw: no console even for its children
-            w = Path(exe).with_name("pythonw.exe")
-            exe = str(w) if w.exists() else exe
+        if os.name == "nt" and Path(exe).name.lower() == "pythonw.exe":
+            p = Path(exe).with_name("python.exe")
+            exe = str(p) if p.exists() else exe
         cmd = [exe, "-m", "binarygit", "gui", "--foreground", "--log", *argv]
     kw: dict = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL,
                 "close_fds": True}
     if os.name == "nt":
-        kw["creationflags"] = 0x00000008 | 0x00000200 | 0x08000000   # DETACHED, NEW_PROCESS_GROUP, NO_WINDOW
+        # a hidden console (not none): the git / LibreOffice processes the server starts share it
+        # instead of each opening a console window of its own
+        kw["creationflags"] = CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
     else:
         kw["start_new_session"] = True
     subprocess.Popen(cmd, **kw)  # noqa: S603 - our own executable
@@ -105,6 +130,7 @@ def _tray_image():
 
 def serve(repo: str | None, port: int, browser: bool, tray: bool, log: bool = False) -> int:
     """Run the server in this process until Quit (tray, Settings page)."""
+    hide_child_consoles()
     home().mkdir(parents=True, exist_ok=True)
     # (Windows reports the NUL device as a terminal: the background copy is told to log)
     if log or sys.stdout is None or sys.stderr is None:

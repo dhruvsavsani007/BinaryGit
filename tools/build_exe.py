@@ -23,6 +23,23 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+# One folder, two programs sharing its libraries: binarygit (console: the Git drivers and the
+# command line) and, on Windows, binarygitw (no console: the Start menu shortcut runs
+# `binarygitw gui`, so no console window appears).
+SPEC = r'''
+from PyInstaller.utils.hooks import collect_submodules
+
+hidden = (collect_submodules("uvicorn") + collect_submodules("binarygit") + collect_submodules("pystray")
+          + ["tkinter", "tkinter.filedialog"])
+a = Analysis([r"{main}"], datas=[(r"{static}", "binarygit/server/static")], hiddenimports=hidden,
+             excludes=["pyarrow", "pandas", "pytest", "docx", "pptx", "lxml", "IPython", "matplotlib"])
+pyz = PYZ(a.pure)
+exes = [EXE(pyz, a.scripts, [], exclude_binaries=True, name="binarygit", console=True, icon=r"{icon}")]
+if {windowed}:
+    exes.append(EXE(pyz, a.scripts, [], exclude_binaries=True, name="binarygitw", console=False, icon=r"{icon}"))
+coll = COLLECT(*exes, a.binaries, a.datas, name="binarygit")
+'''
+
 
 def main() -> int:
     ap = argparse.ArgumentParser()
@@ -36,20 +53,16 @@ def main() -> int:
         print("frontend not built: run 'npm run build' in frontend/ first", file=sys.stderr)
         return 1
     dist, build = ROOT / "dist", ROOT / "build" / "pyinstaller"
-    PyInstaller.__main__.run([
-        str(ROOT / "binarygit" / "__main__.py"),
-        "--name", "binarygit", "--onedir", "--console", "--noconfirm", "--clean",
-        "--icon", str(ROOT / "packaging" / "binarygit.ico"),
-        "--distpath", str(dist), "--workpath", str(build), "--specpath", str(build),
-        "--add-data", f"{static}{os.pathsep}binarygit/server/static",
-        "--collect-submodules", "uvicorn",
-        "--collect-submodules", "binarygit",
-        "--hidden-import", "tkinter", "--hidden-import", "tkinter.filedialog",
-        "--collect-submodules", "pystray",              # tray icon of `binarygit gui` (optional)
-        *[x for m in ("pyarrow", "pandas", "pytest", "docx", "pptx", "lxml", "IPython", "matplotlib")
-          for x in ("--exclude-module", m)],
-    ])
+    build.mkdir(parents=True, exist_ok=True)
+    spec = build / "binarygit.spec"
+    spec.write_text(SPEC.format(main=str(ROOT / "binarygit" / "__main__.py"), static=str(static),
+                                icon=str(ROOT / "packaging" / "binarygit.ico"), windowed=os.name == "nt"),
+                    encoding="utf-8")
+    PyInstaller.__main__.run([str(spec), "--noconfirm", "--clean", "--distpath", str(dist), "--workpath", str(build)])
     exe = dist / "binarygit" / ("binarygit.exe" if os.name == "nt" else "binarygit")
+    if os.name == "nt" and not (dist / "binarygit" / "binarygitw.exe").exists():
+        print("binarygitw.exe (the windowless launcher) is missing", file=sys.stderr)
+        return 1
     if not a.skip_smoke_test:
         out = subprocess.run([str(exe), "--version"], capture_output=True, text=True, timeout=120)
         print(out.stdout.strip() or out.stderr.strip())
