@@ -279,6 +279,32 @@ class MergeBranch(BaseModel):
     confirm: bool = False
 
 
+class LockBody(BaseModel):
+    path: str
+    locked: bool = True
+    force: bool = False
+    repo: str | None = None
+
+
+@app.get("/api/repo/locks")
+def repo_locks(repo: str | None = None, refresh: bool = False):
+    """Git LFS locks and a hint per changed / conflicted file (asks the LFS server: slow, cached)."""
+    from binarygit.services.locks import file_hints
+    r = repo_of(repo)
+    status = r.status()
+    paths = [fs.path for fs in status]
+    return file_hints(r, paths, {fs.path for fs in status if fs.conflicted}, refresh)
+
+
+@app.post("/api/repo/lock")
+def repo_lock(body: LockBody):
+    """``git lfs lock`` / ``git lfs unlock`` one file."""
+    from binarygit.services.locks import set_lock
+    r = repo_of(body.repo)
+    r.safe_path(body.path)
+    return set_lock(r, body.path, body.locked, body.force)
+
+
 @app.get("/api/repo/merge-preview")
 def merge_preview_ep(branch: str, repo: str | None = None):
     """What merging ``branch`` into the current branch would do (nothing is changed)."""

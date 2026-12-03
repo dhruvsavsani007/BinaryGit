@@ -41,6 +41,20 @@ Uninstall it from *Settings → Apps*.
 the releases page, unzip it anywhere and put the `binarygit` folder on your
 PATH. It includes YAML/TOML and image support; Parquet files are compared as whole files in this build.
 
+**Ubuntu / Debian:** `sudo apt install ./binarygit_<version>_amd64.deb` from the
+releases page (installs to `/opt/binarygit`, adds `binarygit` and an
+application-menu entry).
+
+**macOS (Homebrew):** each release has a `binarygit.rb` formula; put it in a tap
+(`<owner>/homebrew-binarygit`, folder `Formula/`) and `brew install
+<owner>/binarygit/binarygit`.
+
+**VS Code:** install `binarygit-<version>.vsix` from the releases page
+(*Extensions → … → Install from VSIX*). It adds *Resolve Conflicts in BinaryGit*
+and *Compare with HEAD in BinaryGit* to the Explorer, editor and Source Control
+menus, and a status-bar item while workbooks or documents are in conflict
+([vscode/README.md](vscode/README.md)).
+
 **With Python 3.12+** (once published on PyPI): `pipx install binarygit`, or
 `pipx install "binarygit[legacy,parquet,yaml,toml,image]"` for .xls/.xlsb, Parquet, YAML/TOML merges and the
 image diff.
@@ -112,6 +126,7 @@ cd demo-repos/cell-conflicts && git merge feature && binarygit serve --repo .
 |---|---|
 | `binarygit gui [--repo PATH] [--no-browser] [--quit]` | Open the GUI like an app: started in the background without a console window, one instance per user (a second start opens the browser on the running one), tray icon with *Open* / *Quit* when `pystray` is installed (`binarygit[tray]`; included in the Windows installer). Log: `~/.binarygit/binarygit.log`. `binarygitw` is the same without a console (Windows) |
 | `binarygit serve [--repo PATH] [--port 8765]` | Start the GUI/API in this terminal (localhost only) |
+| `binarygit locks [--json]` | Git LFS locks: who holds which file, and a warning for each changed file someone else has locked (exit code 1 then) |
 | `binarygit install [--global] [--formats LIST] [--no-attributes] [--pattern GLOB] [--hook]` | Configure Git drivers (and optionally a pre-commit hook) |
 | `binarygit uninstall [--global]` / `binarygit check` | Remove / inspect the configuration |
 | `binarygit status [--json]` | Binary-aware working tree status |

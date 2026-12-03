@@ -365,3 +365,22 @@ export interface SheetCells {
 export type DiffRequest =
   | { kind: "repo"; path: string; old: string; new: string; old_path?: string | null }
   | { kind: "upload"; name: string; data: FileDiff };
+
+export interface LfsLock {
+  id: string;
+  path: string;
+  owner: string;
+  locked_at: string;
+  mine: boolean | null;
+}
+
+export type LockHintState = "locked_by_other" | "locked_by_you" | "lockable" | "suggest_lockable";
+
+export interface LockInfo {
+  available: boolean;
+  source: "server" | "cached" | "none";
+  error: string | null;
+  locks: LfsLock[];
+  others: LfsLock[];
+  files: Record<string, { state: LockHintState; owner: string | null; message: string }>;
+}

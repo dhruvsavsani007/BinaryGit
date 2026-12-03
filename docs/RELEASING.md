@@ -8,11 +8,15 @@ which builds and publishes everything:
 | `binarygit-X.Y.Z-py3-none-any.whl`, `binarygit-X.Y.Z.tar.gz` | `python -m build` | GitHub release; PyPI when enabled |
 | `binarygit-X.Y.Z-setup.exe` | `tools/build_installer.py` (Inno Setup) | GitHub release |
 | `binarygit-X.Y.Z-windows-x64.zip`, `-macos-*.zip`, `-linux-x64.zip` | `tools/build_exe.py` (PyInstaller) | GitHub release |
+| `binarygit_X.Y.Z_amd64.deb` | `tools/build_deb.py` (installed, run and removed on the runner) | GitHub release |
+| `binarygit.rb` (Homebrew formula for the macOS zip) | `tools/make_homebrew.py` | GitHub release; copy it to your tap repository |
+| `binarygit-X.Y.Z.vsix` (VS Code extension) | `npm run package` in `vscode/` | GitHub release |
 
 ## Steps
 
-1. Set the version in `pyproject.toml` and `binarygit/__init__.py` (the workflow
-   refuses a tag that does not match the package version).
+1. Set the version in `pyproject.toml`, `binarygit/__init__.py` and
+   `vscode/package.json` (the workflow refuses a tag that does not match the
+   package version; a test checks the extension's).
 2. Merge to `main` and wait for CI to pass.
 3. `git tag vX.Y.Z && git push origin vX.Y.Z`
 4. Check the run in the Actions tab. The release appears under Releases.
@@ -73,4 +77,10 @@ pip install pyinstaller && python tools/build_exe.py      # dist/binarygit/ and 
 python tools/build_installer.py                          # needs Inno Setup 6 or 7 (ISCC.exe)
 python -m build                                          # wheel + sdist
 python tools/make_icon.py                                # regenerate packaging/binarygit.ico
+python tools/build_deb.py                                # on Linux, after build_exe: dist/binarygit_X.Y.Z_<arch>.deb
+python tools/make_homebrew.py --base-url URL dist/*-macos-*.zip   # dist/binarygit.rb
+cd vscode && npm ci && npm test && npm run package       # dist/binarygit-X.Y.Z.vsix
 ```
+
+The Homebrew formula downloads the macOS zip from the release, so the release
+must be public (or the tap users need a token for a private repository).

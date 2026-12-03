@@ -58,9 +58,10 @@ def _git(args: list[str], cwd: str | None, git: str = "git") -> subprocess.Compl
 
 def install(scope: str = "local", repo: str | None = None, command: str | None = None,
             attributes: bool = True, patterns: list[str] | None = None, git: str = "git",
-            formats: list[str] | None = None) -> list[str]:
+            formats: list[str] | None = None, lockable: bool = False) -> list[str]:
     """Configure the drivers.  ``patterns`` (explicit globs, diff + merge) win over
-    ``formats`` (groups from FORMAT_PATTERNS; default: the Office formats)."""
+    ``formats`` (groups from FORMAT_PATTERNS; default: the Office formats).
+    ``lockable``: also mark the files lockable for Git LFS file locking."""
     if scope not in ("local", "global"):
         raise ValueError("scope must be 'local' or 'global'")
     cmd = command or default_command()
@@ -93,11 +94,14 @@ def install(scope: str = "local", repo: str | None = None, command: str | None =
             if not root:
                 raise RuntimeError("Not inside a Git repository")
             attr_file = Path(root) / ".gitattributes"
-        actions += write_attributes(attr_file, patterns or patterns_for(formats or DEFAULT_FORMATS))
+        actions += write_attributes(attr_file, patterns or patterns_for(formats or DEFAULT_FORMATS), lockable)
     return actions
 
 
-def write_attributes(attr_file: Path, patterns: list[str]) -> list[str]:
+def write_attributes(attr_file: Path, patterns: list[str], lockable: bool = False) -> list[str]:
+    """Add one line per pattern (unless BinaryGit already has one); with
+    ``lockable`` the lines - new and existing - also get the LFS ``lockable``
+    attribute (files become read-only until locked with ``git lfs lock``)."""
     existing = attr_file.read_text(encoding="utf-8") if attr_file.exists() else ""
     lines = existing.splitlines()
     added = []
@@ -105,9 +109,17 @@ def write_attributes(attr_file: Path, patterns: list[str]) -> list[str]:
         # an entry is a bare glob (diff + merge) or a full "glob attrs" line
         p, _, attrs = entry.partition(" ")
         line = f"{p} {attrs}" if attrs else f"{p} diff={DRIVER} merge={DRIVER}"
-        if not any(ln.split()[:1] == [p] and f"merge={DRIVER}" in ln for ln in lines if ln.strip()):
+        if lockable:
+            line += " lockable"
+        mine = [i for i, ln in enumerate(lines) if ln.split()[:1] == [p] and f"merge={DRIVER}" in ln]
+        if not mine:
             lines.append(line)
             added.append(line)
+        elif lockable:
+            for i in mine:
+                if "lockable" not in lines[i].split():
+                    lines[i] = lines[i].rstrip() + " lockable"
+                    added.append(lines[i])
     if added:
         text = "\n".join(lines).rstrip("\n") + "\n"
         attr_file.write_text(text, encoding="utf-8")

@@ -92,6 +92,16 @@ confirmation dialog (GUI).
 
 ### From VS Code, GitHub Desktop and other Git tools
 
+**VS Code extension.** Install `binarygit-<version>.vsix` (from the releases
+page: *Extensions → … → Install from VSIX*). Right-click a workbook, document or
+presentation in the Explorer, the editor tab or the Source Control view for
+**Resolve Conflicts in BinaryGit**, **Compare with HEAD in BinaryGit** or
+**File History in BinaryGit**. While a merge stops on such files the status bar
+shows *N BinaryGit conflicts* (click to pick one), and the first time it offers
+to open them. Pages open in VS Code's Simple Browser beside the editor
+(`binarygit.openIn`: `browser` for your web browser); the extension starts
+BinaryGit in the background or reuses the one already running.
+
 `binarygit install` also registers BinaryGit as a Git *mergetool* and
 *difftool*, so any terminal works, including the one built into VS Code and the
 one GitHub Desktop opens (*Repository → Open in Command Prompt / Terminal*):
@@ -242,6 +252,18 @@ database (change counts, a collapsible table of changes with sheet/cell,
 slide/shape or table/row locations, lint findings). JSON, XML and CSV files are
 included where `.gitattributes` assigns them to BinaryGit. `examples/github-workflow-workbook-diff.yml` posts it on
 every pull request and updates the same comment on later pushes.
+
+**File locking (Git LFS).** When people take turns instead of editing a file at
+the same time, nothing has to be merged. `binarygit install --lockable` marks
+the files BinaryGit handles `lockable` (Git LFS then keeps them read-only until
+you `git lfs lock` them). BinaryGit shows the locks: the **Changes** page marks
+each changed file *locked by Bob*, *locked by you* or *lockable*, with **Lock** /
+**Unlock** buttons and a warning when you changed a file someone else has locked
+(your push would be refused, and your changes will conflict with theirs). The
+merge page suggests making a file lockable when it ends up in conflict.
+`binarygit locks` prints the same in the terminal. Locks are read from the LFS
+server (cached for a minute; the last known list is used when the server cannot
+be reached).
 
 **Git LFS.** Workbooks tracked with Git LFS work transparently: keep the
 `filter=lfs` line that `git lfs track` writes and run `binarygit install`; the

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import { useApp } from "../store";
-import type { ChangedFile, FileStatus } from "../types";
+import type { ChangedFile, FileStatus, LockInfo } from "../types";
 import { Card, ChangeKind, Empty, NeedRepo } from "../components/common";
 import { cls } from "../util";
 
@@ -18,6 +18,20 @@ const STATUS_NAMES: Record<string, string> = {
 export function Changes() {
   const { repo, summary, navigate, refresh, error, toast, confirm, loadingSummary } = useApp();
   const [busy, setBusy] = useState<string | null>(null);
+  const [locks, setLocks] = useState<LockInfo | null>(null);
+
+  // Git LFS locks: asked separately (the LFS server may be slow or unreachable)
+  useEffect(() => {
+    if (!repo) return;
+    let alive = true;
+    api.locks(repo).then(
+      (d) => alive && setLocks(d),
+      () => alive && setLocks(null),
+    );
+    return () => {
+      alive = false;
+    };
+  }, [repo, summary]);
 
   if (!repo) return <NeedRepo />;
   const changes = summary?.changes ?? [];
@@ -54,6 +68,13 @@ export function Changes() {
     await act(`restore:${f.path}`, () => api.restore(repo, [f.path], true), `Restored ${f.path}`);
   };
 
+  const lockAct = (path: string, locked: boolean) =>
+    act(`lock:${path}`, async () => {
+      await api.setLock(repo, path, locked);
+      setLocks(await api.locks(repo, true));
+    }, locked ? `Locked ${path}` : `Unlocked ${path}`);
+  const lockedByOthers = changes.filter((f) => locks?.files[f.path]?.state === "locked_by_other");
+
   const viewDiff = (f: FileStatus, staged: boolean) =>
     navigate("diff", {
       path: f.path,
@@ -77,6 +98,16 @@ export function Changes() {
           </button>
         }
       >
+        {lockedByOthers.length > 0 && (
+          <div className="callout callout-warn small">
+            {lockedByOthers.length} changed file{lockedByOthers.length === 1 ? " is" : "s are"} locked by someone else (Git LFS):{" "}
+            {lockedByOthers.map((f) => `${f.path} (${locks?.files[f.path]?.owner})`).join(", ")}. Your changes will conflict with theirs and
+            the server will refuse the push until they unlock.
+          </div>
+        )}
+        {locks?.error && locks.available && (
+          <div className="muted small">Git LFS locks: {locks.error}{locks.source === "cached" ? " (showing the cached list)" : ""}</div>
+        )}
         {changes.length === 0 ? (
           <Empty>Working tree clean.</Empty>
         ) : (
@@ -110,8 +141,19 @@ export function Changes() {
                         {f.conflicted && <span className="badge badge-warn">conflict</span>}
                         {f.staged && <span className="badge badge-staged">staged</span>}
                         {f.unstaged && <span className="badge">{untracked ? "untracked" : "unstaged"}</span>}
+                        <LockBadge hint={locks?.files[f.path]} />
                       </td>
                       <td className="actions-cell">
+                        {locks?.available && !untracked && locks.files[f.path]?.state === "lockable" && (
+                          <button className="btn-sm" disabled={busy !== null} onClick={() => void lockAct(f.path, true)} title="git lfs lock: nobody else can push changes to it">
+                            Lock
+                          </button>
+                        )}
+                        {locks?.available && locks.files[f.path]?.state === "locked_by_you" && (
+                          <button className="btn-sm" disabled={busy !== null} onClick={() => void lockAct(f.path, false)} title="git lfs unlock">
+                            Unlock
+                          </button>
+                        )}
                         {f.conflicted ? (
                           <button className="btn-sm btn-primary" onClick={() => navigate("merge", { path: f.path })}>
                             Resolve
@@ -283,5 +325,23 @@ function ComparePanel() {
           </div>
         ))}
     </Card>
+  );
+}
+
+const LOCK_LABELS: Record<string, [string, string]> = {
+  locked_by_other: ["locked", "badge-warn"],
+  locked_by_you: ["locked by you", "badge-ok"],
+  lockable: ["lockable", ""],
+  suggest_lockable: ["make lockable?", ""],
+};
+
+/** Git LFS lock state of a file, with the hint as tooltip. */
+export function LockBadge({ hint }: { hint?: { state: string; owner: string | null; message: string } }) {
+  if (!hint) return null;
+  const [label, klass] = LOCK_LABELS[hint.state] ?? [hint.state, ""];
+  return (
+    <span className={cls("badge", klass)} title={hint.message}>
+      🔒 {hint.state === "locked_by_other" ? `${label} by ${hint.owner}` : label}
+    </span>
   );
 }

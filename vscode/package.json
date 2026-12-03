@@ -1,0 +1,154 @@
+{
+  "name": "binarygit",
+  "displayName": "BinaryGit",
+  "description": "Resolve Git conflicts in Excel, Word, PowerPoint, LibreOffice, SQLite, Parquet and image files with BinaryGit's cell-by-cell merge and diff views.",
+  "version": "0.3.0",
+  "publisher": "binarygit",
+  "license": "MIT",
+  "icon": "media/icon.png",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/dhruvsavsani007/BinaryGit"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "SCM Providers",
+    "Other"
+  ],
+  "keywords": [
+    "git",
+    "merge",
+    "excel",
+    "xlsx",
+    "docx",
+    "pptx",
+    "conflict"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "binarygit.openMerge",
+        "title": "Resolve Conflicts in BinaryGit",
+        "category": "BinaryGit",
+        "icon": "$(git-merge)"
+      },
+      {
+        "command": "binarygit.openDiff",
+        "title": "Compare with HEAD in BinaryGit",
+        "category": "BinaryGit",
+        "icon": "$(diff)"
+      },
+      {
+        "command": "binarygit.openHistory",
+        "title": "File History in BinaryGit",
+        "category": "BinaryGit"
+      },
+      {
+        "command": "binarygit.showConflicts",
+        "title": "Show Conflicted Files",
+        "category": "BinaryGit"
+      },
+      {
+        "command": "binarygit.openApp",
+        "title": "Open BinaryGit",
+        "category": "BinaryGit"
+      }
+    ],
+    "menus": {
+      "explorer/context": [
+        {
+          "command": "binarygit.openMerge",
+          "when": "resourceExtname =~ /^\\.(xlsx|xlsm|xltx|xltm|xls|xlsb|docx|docm|dotx|dotm|pptx|pptm|potx|potm|odt|ods|odp|ott|ots|otp|sqlite|sqlite3|db|parquet|pq|png|jpe?g|gif|bmp|webp|tiff?)$/i",
+          "group": "7_binarygit@1"
+        },
+        {
+          "command": "binarygit.openDiff",
+          "when": "resourceExtname =~ /^\\.(xlsx|xlsm|xltx|xltm|xls|xlsb|docx|docm|dotx|dotm|pptx|pptm|potx|potm|odt|ods|odp|ott|ots|otp|sqlite|sqlite3|db|parquet|pq|png|jpe?g|gif|bmp|webp|tiff?)$/i",
+          "group": "7_binarygit@2"
+        },
+        {
+          "command": "binarygit.openHistory",
+          "when": "resourceExtname =~ /^\\.(xlsx|xlsm|xltx|xltm|xls|xlsb|docx|docm|dotx|dotm|pptx|pptm|potx|potm|odt|ods|odp|ott|ots|otp|sqlite|sqlite3|db|parquet|pq|png|jpe?g|gif|bmp|webp|tiff?)$/i",
+          "group": "7_binarygit@3"
+        }
+      ],
+      "editor/title/context": [
+        {
+          "command": "binarygit.openMerge",
+          "when": "resourceExtname =~ /^\\.(xlsx|xlsm|xls|xlsb|docx|docm|pptx|pptm|odt|ods|odp|sqlite|db|parquet)$/i",
+          "group": "7_binarygit@1"
+        },
+        {
+          "command": "binarygit.openDiff",
+          "when": "resourceExtname =~ /^\\.(xlsx|xlsm|xls|xlsb|docx|docm|pptx|pptm|odt|ods|odp|sqlite|db|parquet)$/i",
+          "group": "7_binarygit@2"
+        }
+      ],
+      "scm/resourceState/context": [
+        {
+          "command": "binarygit.openMerge",
+          "when": "scmProvider == git && scmResourceGroup == merge && resourceExtname =~ /^\\.(xlsx|xlsm|xltx|xltm|xls|xlsb|docx|docm|dotx|dotm|pptx|pptm|potx|potm|odt|ods|odp|ott|ots|otp|sqlite|sqlite3|db|parquet|pq|png|jpe?g|gif|bmp|webp|tiff?)$/i",
+          "group": "inline"
+        },
+        {
+          "command": "binarygit.openMerge",
+          "when": "scmProvider == git && scmResourceGroup == merge && resourceExtname =~ /^\\.(xlsx|xlsm|xltx|xltm|xls|xlsb|docx|docm|dotx|dotm|pptx|pptm|potx|potm|odt|ods|odp|ott|ots|otp|sqlite|sqlite3|db|parquet|pq|png|jpe?g|gif|bmp|webp|tiff?)$/i",
+          "group": "navigation"
+        },
+        {
+          "command": "binarygit.openDiff",
+          "when": "scmProvider == git && scmResourceGroup != merge && resourceExtname =~ /^\\.(xlsx|xlsm|xltx|xltm|xls|xlsb|docx|docm|dotx|dotm|pptx|pptm|potx|potm|odt|ods|odp|ott|ots|otp|sqlite|sqlite3|db|parquet|pq|png|jpe?g|gif|bmp|webp|tiff?)$/i",
+          "group": "navigation"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "BinaryGit",
+      "properties": {
+        "binarygit.command": {
+          "type": "string",
+          "default": "binarygit",
+          "description": "The BinaryGit command (its full path if it is not on PATH, for example C:\\Users\\me\\AppData\\Local\\Programs\\BinaryGit\\binarygit.exe)."
+        },
+        "binarygit.openIn": {
+          "type": "string",
+          "enum": [
+            "vscode",
+            "browser",
+            "clipboard"
+          ],
+          "enumDescriptions": [
+            "VS Code's Simple Browser, beside your editor",
+            "Your default web browser",
+            "Copy the link only"
+          ],
+          "default": "vscode",
+          "description": "Where BinaryGit pages open."
+        },
+        "binarygit.watchConflicts": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show conflicted files BinaryGit can merge in the status bar, and offer to resolve them when a merge stops."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p .",
+    "test": "tsc -p . && node --test out/test/links.test.js",
+    "package": "vsce package --no-dependencies --out ../dist/"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "@types/vscode": "~1.85.0",
+    "@vscode/test-electron": "^2.4.1",
+    "@vscode/vsce": "^3.2.1",
+    "typescript": "^5.6.3"
+  }
+}

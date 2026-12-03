@@ -59,6 +59,12 @@ function parseHash(): { route: Route; params: URLSearchParams } {
 
 const LS_REPO = "binarygit.repo";
 
+/** Same folder? (Windows paths: either slash, any case, trailing slash) */
+function samePath(a: string, b: string): boolean {
+  const n = (s: string) => s.split("\\").join("/").replace(/\/+$/, "").toLowerCase();
+  return n(a) === n(b);
+}
+
 function lsGet(k: string): string | null {
   try {
     return window.localStorage.getItem(k);
@@ -92,6 +98,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
     window.addEventListener("hashchange", on);
     return () => window.removeEventListener("hashchange", on);
   }, []);
+
+  // a later link naming another repository switches to it
+  const linkRepo = params.get("repo");
+  useEffect(() => {
+    if (linkRepo && repo && samePath(linkRepo, repo) === false) {
+      void openRepo(linkRepo);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [linkRepo]);
 
   const navigate = useCallback((r: Route, p?: Record<string, string | null | undefined>) => {
     const sp = new URLSearchParams();
@@ -172,9 +187,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
       } catch (e) {
         error(e);
       }
-      const initial = h?.default_repo || lsGet(LS_REPO);
+      // a link may name the repository (#/merge?repo=...&path=..., used by the VS Code extension)
+      const fromUrl = parseHash().params.get("repo");
+      const initial = fromUrl || h?.default_repo || lsGet(LS_REPO);
       if (initial && !cancelled) {
-        if (h?.default_repo) {
+        if (h?.default_repo && !fromUrl) {
           setRepo(h.default_repo);
           await loadSummary(h.default_repo);
         } else {

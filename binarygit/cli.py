@@ -225,6 +225,29 @@ def cmd_merge(a) -> int:
     return 0
 
 
+def cmd_locks(a) -> int:
+    from binarygit.services.locks import file_hints
+    from binarygit.services.workspace import open_repo
+    repo = open_repo(a.repo)
+    status = repo.status()
+    d = file_hints(repo, [fs.path for fs in status], {fs.path for fs in status if fs.conflicted}, refresh=True)
+    if a.json:
+        _out(json.dumps(d, indent=2))
+        return 0
+    if not d["available"]:
+        _out("git-lfs is not installed: file locking is not available")
+        return 0
+    if d["error"]:
+        _out(f"LFS server: {d['error']}")
+    _out(f"{len(d['locks'])} lock(s)" + (" (cached list)" if d["source"] == "cached" else ""))
+    for lk in d["locks"]:
+        who = "you" if lk["mine"] else lk["owner"]
+        _out(f"  {lk['path']}  locked by {who}  {lk['locked_at']}")
+    for path, h in d["files"].items():
+        _out(f"{'!' if h['state'] == 'locked_by_other' else '-'} {path}: {h['message']}")
+    return 1 if any(h["state"] == "locked_by_other" for h in d["files"].values()) else 0
+
+
 def cmd_conflicts(a) -> int:
     from binarygit.services.sessions import manager
     from binarygit.services.workspace import open_repo
@@ -292,7 +315,7 @@ def cmd_install(a) -> int:
     from binarygit.git.install import default_command, install
     formats = [f.strip().lower() for f in a.formats.split(",") if f.strip()]
     for line in install("global" if a.glob else "local", a.repo, a.command, not a.no_attributes,
-                        a.pattern or None, formats=formats):
+                        a.pattern or None, formats=formats, lockable=a.lockable):
         _out(line)
     if a.hook:
         from binarygit.services.lint import install_hook
@@ -431,6 +454,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("-v", "--verbose", action="store_true")
     s.set_defaults(fn=cmd_conflicts)
 
+    s = sub.add_parser("locks", help="Git LFS locks: who is editing which file, and hints for your changes")
+    s.add_argument("--repo", default=".")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_locks)
+
     s = sub.add_parser("resolve", help="resolve a conflicted file")
     s.add_argument("path")
     s.add_argument("--repo", default=".")
@@ -466,6 +494,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="comma-separated: excel, word, powerpoint, sqlite, parquet, csv, json, xml, or all "
                         "(csv/json/xml get the merge driver only and keep Git's line diff)")
     s.add_argument("--hook", action="store_true", help="also install a pre-commit hook running 'binarygit lint --staged'")
+    s.add_argument("--lockable", action="store_true",
+                   help="also mark the files lockable (Git LFS file locking: people take turns instead of merging)")
     s.add_argument("--force", action="store_true", help="replace an existing non-binarygit pre-commit hook")
     s.set_defaults(fn=cmd_install)
 

@@ -252,6 +252,23 @@ function SessionView({
   const [showResult, setShowResult] = useState(false);
   const [resultMode, setResultMode] = useState<"grid" | "changes">("grid");
   const { repo, refresh } = useApp();
+  const [lockHint, setLockHint] = useState<string | null>(null);
+
+  // Git LFS: was this file locked by someone, or would locking such files avoid the next conflict?
+  useEffect(() => {
+    if (!repo || !session.repo) return;
+    let alive = true;
+    api.locks(repo).then(
+      (d) => {
+        const h = d.files[session.path];
+        if (alive && h && (h.state === "suggest_lockable" || h.state === "locked_by_other")) setLockHint(h.message);
+      },
+      () => undefined,
+    );
+    return () => {
+      alive = false;
+    };
+  }, [repo, session.repo, session.path]);
 
   useEffect(() => {
     api.settings().then(
@@ -440,6 +457,7 @@ function SessionView({
           {session.labels.note && <div className="warn-text">⚠ {session.labels.note}</div>}
         </div>
       )}
+      {lockHint && <div className="callout callout-info small">🔒 {lockHint}</div>}
       {!!session.restored_decisions && (
         <div className="callout callout-ok small">
           Restored {session.restored_decisions} saved decision{session.restored_decisions === 1 ? "" : "s"} from your previous work on this conflict.

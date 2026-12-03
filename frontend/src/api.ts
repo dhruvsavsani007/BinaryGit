@@ -5,6 +5,7 @@ import type {
   Commit,
   ConflictFile,
   FileDiff,
+  LockInfo,
   Health,
   MergePreview,
   MergeResultSheet,
@@ -106,6 +107,9 @@ export interface DiffParams {
 export const api = {
   health: () => get<Health>("/api/health"),
   quitApp: () => post<{ ok: boolean }>("/api/app/quit"),
+  locks: (repo: string, refresh = false) => get<LockInfo>(`/api/repo/locks${qs({ repo, refresh: refresh ? "true" : undefined })}`),
+  setLock: (repo: string, path: string, locked: boolean, force = false) =>
+    post<Record<string, unknown>>("/api/repo/lock", { repo, path, locked, force }),
   settings: () => get<Settings>("/api/settings"),
   saveSettings: (s: Partial<Settings>) => put<Settings>("/api/settings", s),
   recentRepos: () => get<{ path: string; exists: boolean }[]>("/api/repos/recent"),

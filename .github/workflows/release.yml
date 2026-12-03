@@ -87,10 +87,20 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install ".[yaml,toml,image,tray]" pyinstaller
       - run: python tools/build_exe.py
+      - name: Debian package (install, run, remove)
+        if: runner.os == 'Linux'
+        run: |
+          python tools/build_deb.py
+          sudo apt-get install -y ./dist/binarygit_*.deb
+          binarygit --version
+          test -f /usr/share/applications/binarygit.desktop
+          sudo apt-get remove -y binarygit
       - uses: actions/upload-artifact@v4
         with:
           name: binarygit-${{ matrix.os }}
-          path: dist/*.zip
+          path: |
+            dist/*.zip
+            dist/*.deb
 
   windows:
     # standalone build + installer; both signed when a certificate is configured
@@ -167,20 +177,49 @@ jobs:
             dist/*.zip
             dist/*-setup.exe
 
+  vscode:
+    # the VS Code extension (.vsix), attached to the release
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: vscode
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm ci
+      - run: npm test
+      - run: npm run package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binarygit-vscode
+          path: dist/*.vsix
+
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [wheel, executable, windows]
+    needs: [wheel, executable, windows, vscode]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: out
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Homebrew formula for the macOS build
+        run: |
+          python tools/make_homebrew.py out/binarygit-macos-latest/*-macos-*.zip \
+            --base-url "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME" --out out/binarygit.rb
+          ruby -c out/binarygit.rb
       - name: Create the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --generate-notes \
-            out/wheel/* out/binarygit-*/*.zip out/binarygit-windows/*-setup.exe
+            out/wheel/* out/binarygit-*/*.zip out/binarygit-ubuntu-latest/*.deb out/binarygit-windows/*-setup.exe \
+            out/binarygit.rb out/binarygit-vscode/*.vsix
 
   pypi:
     # trusted publishing: no token is stored; PyPI trusts this workflow (see docs/RELEASING.md)
