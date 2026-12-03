@@ -69,6 +69,8 @@ jobs:
       - name: Word and PowerPoint
         shell: bash
         run: python tools/corpus_office.py --strict $LO corpus-out
+      - name: Excel drawings, charts and threaded comments (object by object)
+        run: python tools/corpus_objects.py --strict corpus-out
       - name: SQLite
         run: python tools/corpus_sqlite.py --strict corpus-out
       - name: YAML and TOML

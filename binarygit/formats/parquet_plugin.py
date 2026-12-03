@@ -5,23 +5,25 @@ Rows are matched by a key column when the file has one (``id``, ``key``,
 ``uuid`` or ``*_id`` with unique values in every version), otherwise by
 content alignment.
 
-Merge: with a key column, rows are merged three-way cell by cell (rows added,
-removed or changed on either side; the same cell changed differently is a
-conflict) and a schema change made on one side (column added, removed,
-retyped) is applied to the other side's rows.  The file is written again
-with ours' compression codec, row-group size and schema metadata.  Without a
-key column, or when both sides changed the schema differently, the merge
-takes one side when the other is unchanged and otherwise asks which version
-to keep.
+Merge: rows are merged three-way cell by cell (rows added, removed or
+changed on either side; the same cell changed differently is a conflict) and
+a schema change made on one side (column added, removed, retyped) is applied
+to the other side's rows.  Rows are identified by the key column, or -
+without one - by aligning every version with base by content (an edited row
+still matches its base row; rows inserted on both sides keep their places).
+The file is written again with ours' compression codec, row-group size and
+schema metadata.  When both sides changed the schema differently, the merge
+asks which version to keep.
 """
 
 from __future__ import annotations
 
 import io
+from dataclasses import dataclass, field
 from typing import Any
 
 from binarygit.core.errors import CorruptFileError
-from binarygit.core.merge3 import align
+from binarygit.core.merge3 import align, merge_seq
 from binarygit.core.model import (CAT_METADATA, CAT_MODIFIED, CAT_STRUCTURE, CHOICE_BASE, CHOICE_OURS, CHOICE_THEIRS,
                                   Change, Conflict, FileDiff, MergeNote, MergeSession, ValidationReport)
 from binarygit.core.plugin import Capabilities, FormatPlugin
@@ -121,6 +123,45 @@ def positional(a: dict, b: dict) -> tuple[dict, list, dict, list]:
 
 # --------------------------------------------------------------------------- merge
 
+@dataclass(frozen=True)
+class RowId:
+    """A row of a table without a key column: the base row it matches (or the
+    side and position where it was added)."""
+    base: int | None
+    side: str = "b"
+    pos: int = 0
+    label: str = field(default="", compare=False, hash=False)
+
+
+def _content_keys(b: list[dict], o: list[dict], t: list[dict]):
+    """Row ids for three versions of a keyless table: every row of ours /
+    theirs aligned with base by content (an edited row still matches its base
+    row).  Returns ((rows, order) per side, merged order)."""
+    def tup(r: dict) -> tuple:
+        return tuple(_hashable(v) for v in r.values())
+    hb = [tup(r) for r in b]
+
+    def sim(x, y):
+        n = max(len(x), len(y)) or 1
+        return sum(1 for p, q in zip(x, y, strict=False) if p == q) / n
+
+    def side(rows: list[dict], name: str):
+        hs = [tup(r) for r in rows]
+        pairs = dict((j, i) for i, j in align(hb, hs, key=lambda r: r,
+                                               sim=sim if len(hb) * len(hs) < 4_000_000 else None))
+        ids = [RowId(pairs[j], label=f"#{j + 1} ({name})") if j in pairs else RowId(None, name, j, f"#{j + 1} ({name})")
+               for j in range(len(rows))]
+        return dict(zip(ids, rows, strict=True)), ids
+    base = [RowId(i, label=f"#{i + 1} (base)") for i in range(len(b))]
+    (ro, oo), (rt, to) = side(o, "ours"), side(t, "theirs")
+    slots = merge_seq(base, oo, to, key=lambda x: x, eq=lambda x, y: x == y,
+                      merge_item=lambda bb, oo_, tt, _i, _s: oo_,
+                      on_gap_conflict=lambda g: g.slot.items.extend(x for x in g.theirs if x.base is None),
+                      combine_inserts=lambda og, tg: True)
+    order = [x for s in slots for x in s.items]
+    return (dict(zip(base, b, strict=True)), base), (ro, oo), (rt, to), order
+
+
 class _NoRowMerge(Exception):
     pass
 
@@ -129,7 +170,7 @@ class ParquetMergeSession(MergeSession):
     """Row- and cell-level three-way merge of keyed Parquet tables."""
     format = "parquet"
 
-    def __init__(self, ours: bytes, theirs: bytes, path: str, key: str, tables: dict, ours_file):
+    def __init__(self, ours: bytes, theirs: bytes, path: str, key: str | None, tables: dict, ours_file):
         super().__init__(path)
         import pyarrow as pa
         self.ours_bytes, self.theirs_bytes = ours, theirs
@@ -147,21 +188,26 @@ class ParquetMergeSession(MergeSession):
         self.schema = schema
         self.cols = schema.names
 
-        def rows(tab) -> tuple[dict, list]:
-            out, order = {}, []
-            for r in tab.to_pylist():
-                k = _hashable(r[key])
-                out[k] = r
-                order.append(k)
-            return out, order
-        (rb, _), (ro, oo), (rt, to) = rows(b), rows(o), rows(t)
-        self.order = list(oo) + [k for k in to if k not in ro]
+        if key is None:
+            (rb, _), (ro, oo), (rt, to), self.order = _content_keys(b.to_pylist(), o.to_pylist(), t.to_pylist())
+            self.key = "row"
+            self.notes.append(MergeNote("both", "No key column: rows were matched by their content"))
+        else:
+            def rows(tab) -> tuple[dict, list]:
+                out, order = {}, []
+                for r in tab.to_pylist():
+                    k = _hashable(r[key])
+                    out[k] = r
+                    order.append(k)
+                return out, order
+            (rb, _), (ro, oo), (rt, to) = rows(b), rows(o), rows(t)
+            self.order = list(oo) + [k for k in to if k not in ro]
         self.rows: dict = {}
-        for k in self.order + [k for k in rb if k not in ro and k not in rt]:
+        for k in self.order + [k for k in rb if k not in self.order]:
             self._merge_row(k, rb.get(k), ro.get(k), rt.get(k))
 
     def _merge_row(self, k, b, o, t) -> None:
-        ks = show(k[0] if isinstance(k, tuple) and len(k) == 1 else k)
+        ks = k.label if isinstance(k, RowId) else show(k[0] if isinstance(k, tuple) and len(k) == 1 else k)
         if o is None and t is None:
             return                                    # deleted on both sides
         if b is None and (o is None or t is None):
@@ -221,7 +267,12 @@ class ParquetMergeSession(MergeSession):
     def table(self):
         import pyarrow as pa
         seen = set(self.order)
-        order = [k for k in self.order if k in self.rows] + [k for k in self.rows if k not in seen]
+        order = [k for k in self.order if k in self.rows]
+        for k in self.rows:                       # kept by a conflict: next to the base row before it
+            if k not in seen:
+                prev = [x for x in order if isinstance(x, RowId) and isinstance(k, RowId) and x.base is not None
+                        and k.base is not None and x.base < k.base]
+                order.insert(order.index(prev[-1]) + 1 if prev else (0 if isinstance(k, RowId) else len(order)), k)
         data = [{c: self.rows[k].get(c) for c in self.cols} for k in order]
         return pa.Table.from_pylist(data, schema=self.schema)
 
@@ -337,8 +388,9 @@ class ParquetPlugin(FormatPlugin):
                 dicts = {k: {"cols": t.column_names, "rows": [tuple(r.values()) for r in t.to_pylist()]}
                          for k, t in tables.items()}
                 key = key_column(dicts["b"], dicts["o"])
-                if key is None or key_column(dicts["b"], dicts["t"]) != key:
-                    raise _NoRowMerge("no key column (such as id) identifies the rows")
+                if key is not None and key_column(dicts["b"], dicts["t"]) != key:
+                    key = None
+                # without a key column the rows are matched by their content
                 return ParquetMergeSession(ours, theirs, path, key, tables, files["o"])
             except _NoRowMerge as exc:
                 why = f"{exc}; choose the version to keep"

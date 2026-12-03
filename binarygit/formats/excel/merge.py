@@ -1458,6 +1458,58 @@ class ExcelMergeSession(MergeSession):
             handled |= {p for p in list(cp.values()) + list(vp.values()) if p}
         return handled
 
+    def _merge_objects(self, b: dict, o: dict, t: dict, movers: dict, handled: set[str]) -> set[str]:
+        """Drawings, charts and threaded comments changed on both branches,
+        merged object by object (see objects.py).  Returns the parts handled
+        (each part and its relationships)."""
+        from binarygit.formats.excel import objects
+        done: set[str] = set()
+        if self.base_missing:
+            return done
+        pkgs = {"b": self.b.package, "o": self.o.package, "t": self.t.package}
+        for p in sorted(set(b) & set(o) & set(t)):
+            kind = objects.kind_of_part(p)
+            if kind is None or p in handled:
+                continue
+            data = {s: pkgs[s].get(p) for s in ("b", "o", "t")}
+            if any(v is None for v in data.values()):
+                continue
+            try:
+                if p in movers:
+                    data = {s: movers[p](s, d) for s, d in data.items()}
+            except Exception:  # noqa: BLE001 - the generic part merge reports it
+                continue
+            if self._three(data["b"], data["o"], data["t"]) != "conflict":
+                continue
+            rp = Package.rels_path(p)
+            rels = {s: pkgs[s].get(rp) for s in ("b", "o", "t")}
+            n_before, notes_before = len(self.conflicts), len(self.notes)
+            try:
+                om = objects.ObjectMerge(p, kind, data, rels, lambda x: self.renames.get(x, x), self.conflicts,
+                                         self.notes)
+                om.build()
+            except Exception:  # noqa: BLE001 - unusual XML: the part-level merge decides
+                del self.conflicts[n_before:]
+                del self.notes[notes_before:]
+                continue
+
+            def write(om=om, p=p, rp=rp):
+                xml, rel_bytes = om.build()
+                self.parts[p] = xml
+                self.part_origin[p] = "o"
+                if rel_bytes is not None:
+                    self.parts[rp] = rel_bytes
+                    self.part_origin[rp] = "o"
+            write()
+            for c in om.conflicts:
+                c.apply = (lambda ch, mv, f=c.apply, write=write: (f(ch, mv), write()))
+            label = {"drawing": "Drawing", "chart": "Chart", "threaded": "Threaded comments",
+                     "persons": "Comment authors"}[kind]
+            extra = f"; {om.renumbered} shape id(s) of theirs renumbered" if om.renumbered else ""
+            self.note("both", f"{label} part {p}: changes from both branches combined object by object{extra}")
+            done |= {p, rp}
+        return done
+
     def _merge_moved_part(self, p: str, move) -> bool:
         """Three-way merge of a part after moving each version into output
         coordinates.  Returns False when moving changes nothing (the plain
@@ -1586,6 +1638,7 @@ class ExcelMergeSession(MergeSession):
         if notes:
             b, o, t = ({k: v for k, v in d.items() if k not in notes} for d in (b, o, t))
         handled = self._plan_part_renames(b, o, t) | notes
+        handled |= self._merge_objects(b, o, t, movers, handled)
         for p in sorted(set(b) | set(o) | set(t)):
             if p in handled:
                 continue

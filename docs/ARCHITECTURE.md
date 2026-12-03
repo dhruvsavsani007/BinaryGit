@@ -47,6 +47,7 @@ binarygit/
       align.py               row/column alignment (insert/delete detection)
       diff.py                structured diff + viewer payload
       merge.py               three-way merge engine (ExcelMergeSession)
+      objects.py             drawings, charts, threaded comments merged object by object
       writer.py              writes the merged package on top of "ours"
       validate.py            output validation
       textconv.py            text rendering for `git diff`
@@ -144,7 +145,11 @@ BinaryGit therefore:
    shapes. So a chart added on one branch lands where the other branch's
    inserted rows pushed its cells. Cell notes are merged note by note
    (`excel/comments.py`); the same note changed differently on both branches
-   is a `comment` conflict.
+   is a `comment` conflict. Drawings, charts, threaded comments and the
+   people list changed on *both* branches are merged as XML trees object by
+   object (`excel/objects.py`): shapes by id (theirs' colliding new ids are
+   renumbered), chart series by `c:idx` (cached values ignored), comments by
+   GUID; relationship ids are compared by target and renumbered on writing.
 
 openpyxl is still used, but only to generate test fixtures and as an
 **independent second reader** during validation.
@@ -393,14 +398,14 @@ All of them share one idea: align, then diff3.
 | PowerPoint | Animations (`p:timing`) are merged as a whole | Animations changed on both branches of the same slide conflict. When a shape theirs added gets a new id, theirs' animation targets, build steps and connector ends follow it |
 | JSON / XML | Merged files are re-serialised | JSON keeps the first indentation unit (mixed indentation is normalised); XML attributes are written with double quotes |
 | SQLite | Up to 2 million rows; no common ancestor → no row merge | Bigger databases are compared as whole files; without a base the merge is refused |
-| Parquet | Rows need a key column; up to 500,000 rows | Without a key column (or with different schema changes on both sides) a merge takes one side or asks. The merged file is rewritten (ours' codec, row-group size and schema metadata), so its bytes differ from both sides |
+| Parquet | Up to 500,000 rows | Without a key column rows are matched by content: a one-column row that changed is a removal plus an addition. Different schema changes on both sides: a merge takes one side or asks. The merged file is rewritten (ours' codec, row-group size and schema metadata), so its bytes differ from both sides |
 | YAML / TOML | Round-trip libraries are optional extras | Without `ruamel.yaml` / `tomlkit` the merge is refused (diffs still work). Anchors and aliases are merged as plain values; a key renamed on one side is a removal plus an addition |
 | LibreOffice | Paragraphs merge word by word; spreadsheet cells merge on aligned rows and columns | Overlapping word edits conflict. Rows (or columns) inserted by both branches at the same place conflict. Sheets with row groups, header rows or column groups use the element merge (no alignment). Named ranges, validations and conditional formats are not moved with rows the other branch inserted. Formula cells whose results ours and theirs computed differently are written without a cached result (LibreOffice calculates them on opening; other readers see no value) |
 | Images | Pixels are not merged | A merge takes the changed side or asks; animated images are compared by their first frame |
 | openpyxl-free writing | Only modelled sheet elements are merged at element level | Unmodelled sheet content (drawing anchors, page setup, x14 extensions) is merged as a whole per sheet ("skeleton"); both sides changed -> `sheet_objects` conflict. Hyperlinks and autofilters are modelled individually |
 | Part paths | Parts are matched by path | Parts *added* on both sides at the same path are kept as two parts (theirs renamed, references redirected). An existing part changed on both sides is a `part` conflict |
 | Tables | Table definitions merge column by column (`excel/tables.py`) | Ranges move with rows/columns inserted on either side and are merged corner by corner (extended on one branch, widened on the other: both). Columns added at the same place on both branches, or two columns with the same name, are a `part` conflict |
-| Structure | Rows/columns inserted at the *same* place on both sides | `structure` conflict for that sheet (choose a whole sheet) unless the insertions are identical. Objects anchored to cells move with the rows; a drawing changed on both branches is still a `part` conflict (not merged object by object), and pivot-cache source ranges are not moved |
+| Structure | Rows/columns inserted at the *same* place on both sides | `structure` conflict for that sheet (choose a whole sheet) unless the insertions are identical. Objects anchored to cells move with the rows; drawings and charts changed on both branches are merged object by object (the same shape or chart setting changed differently is a conflict); pivot-cache source ranges are not moved |
 | Workbook relationships | External links, pivot caches, connections, VBA project relationships added by theirs | Reported as an `unsupported` conflict (keep ours or take theirs' whole file) |
 | Cached values | Formula results are not recalculated | `fullCalcOnLoad` makes Excel recalculate on open |
 | .xls / .xlsb | No safe binary writer | Value-only diff; merge refused (conflict) |
@@ -424,7 +429,8 @@ All of them share one idea: align, then diff3.
 | 11 | Windows installer (Inno Setup), code signing and PyPI publishing in the release workflow | Done |
 | 12 | YAML / TOML, LibreOffice formats, Parquet row merge, image diff | Done |
 | 13 | Word-level merge for LibreOffice paragraphs and table cells; row and column alignment for .ods with formula translation; LibreOffice-driven .ods regression harness | Done |
-| Next | Chart- and shape-level merges; threaded comments; Parquet without a key column. Parsing sheets in worker processes was measured and rejected: rebuilding the parsed cells in the main process costs half as much as parsing them, so three versions of one sheet would gain under 10% | Planned |
+| 14 | Drawings, charts and threaded comments merged object by object; Parquet without a key column matched by content | Done |
+| Next | Merged-result preview for every format; windowless launcher. Parsing sheets in worker processes was measured and rejected: rebuilding the parsed cells in the main process costs half as much as parsing them, so three versions of one sheet would gain under 10% | Planned |
 
 ## 8. Writing a plugin
 

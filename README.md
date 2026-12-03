@@ -150,7 +150,7 @@ cd demo-repos/cell-conflicts && git merge feature && binarygit serve --repo .
 | `.json`, `.ipynb`, `.geojson` | Paths (`$.a.b[2]`) | Key- and item-level three-way, layout kept |
 | `.yaml`, `.yml`, `.toml` (merge needs `binarygit[yaml]` / `binarygit[toml]`) | Paths, with line numbers | Key- and item-level three-way; comments, quoting and every untouched line of ours kept |
 | `.xml`, `.csproj`, `.props`, `.resx`, `.svg` … | Elements and attributes | Element-level three-way (items aligned by `Include`, `id`, `name` …) |
-| `.parquet` (needs `pyarrow`) | Schema and rows (by key column) | Row- and cell-level three-way by key column (schema change on one side applied); without a key column, one side or choose |
+| `.parquet` (needs `pyarrow`) | Schema and rows (by key column) | Row- and cell-level three-way, rows matched by a key column or, without one, by content (schema change on one side applied) |
 | `.png`, `.jpg`, `.gif`, `.bmp`, `.webp`, `.tif` (needs Pillow) | Size, format, colour mode, changed pixels (count, area) shown before / after / highlighted | One side, or choose |
 | `.csv`, `.tsv` | Cell-level with row alignment | Cell-level three-way |
 | `.xls`, `.xlsb` | Values (via xlrd / pyxlsb) | Refused (reported as conflict) |

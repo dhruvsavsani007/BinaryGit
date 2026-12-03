@@ -167,7 +167,11 @@ binarygit merge base.xlsx mine.xlsx theirs.xlsx -o merged.xlsx --rules rules.jso
 | Sheet added on both sides with the same name | Contents merged cell by cell |
 | Named ranges, CF, DV, merged cells added on different ranges | Merged |
 | Chart/image/macro changed on one side only | Merged (part taken from that side) |
+| Drawing changed on both sides (a chart moved on one, a picture added or another shape edited on the other) | Merged shape by shape; shapes added on both sides with the same id are renumbered |
+| Chart changed on both sides (title on one, series or legend on the other) | Merged element by element; the values Excel caches in a chart never conflict |
+| Threaded comments added, edited or answered on both sides | Merged comment by comment (and the list of people) |
 | Same cell changed differently | **Conflict** |
+| Same shape moved or edited differently; same chart setting or comment changed differently | **Conflict** for that shape / setting / comment |
 | Row deleted on one side, cell in it modified on the other | **Conflict** |
 | Rows/columns inserted at the same place on both sides with different content | **Conflict** (choose a whole sheet) |
 | Sheet deleted on one side, modified on the other | **Conflict** |
@@ -184,7 +188,7 @@ binarygit merge base.xlsx mine.xlsx theirs.xlsx -o merged.xlsx --rules rules.jso
 | SQLite | Different rows, or different columns of the same row; rows added on both sides with different keys; indexes / views added | Same cell changed differently; a row added on both sides with the same key; deleted vs. changed row; a table whose definition changed on one side while its rows changed on the other; a change that would break a `UNIQUE` / `CHECK` constraint |
 | JSON | Different keys; items of arrays of objects with `id` / `key` / `name` fields; different keys added at the same place | Same value changed differently (manual JSON allowed); removed vs. changed; different items inserted at the same position (*Keep both*) |
 | XML | Different elements, attributes or texts; items with different `Include` / `id` / `name` added at the same place | Same attribute or text changed differently; removed vs. changed element |
-| Parquet (with a key column such as `id`) | Different rows or cells; rows added or deleted; a column added / removed / retyped on one side | Same cell changed differently; deleted vs. changed row; both sides changed the columns differently; no key column (choose a version) |
+| Parquet | Different rows or cells; rows added or deleted; a column added / removed / retyped on one side. Rows are matched by a key column such as `id`, or by content when there is none | Same cell changed differently; deleted vs. changed row; both sides changed the columns differently (choose a version) |
 | YAML / TOML | Different keys or list items, like JSON; comments, quoting and every untouched line of ours stay exactly as they were | Same value changed differently (manual value allowed); removed vs. changed |
 | LibreOffice (`.odt`, `.ods`, `.odp`) | Different paragraphs, cells, slides, styles; different words of the same paragraph (a word made bold on one side, text added on the other); rows or columns inserted or deleted on one side while the other edits cells or adds formulas - the edits move with the rows and formulas are adjusted, as in Excel; pictures added on both sides. Renumbered automatic styles, save-time fields, list ids and shape positions that LibreOffice changes on every save are not changes | The same words or cell changed differently (typed text or value allowed); rows inserted by both sides at the same place; the same picture file changed on both sides |
 | Images | One side unchanged | Changed on both sides (choose a version) |

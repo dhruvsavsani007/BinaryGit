@@ -262,10 +262,12 @@ def test_parquet_conflicts_and_schema_change_on_one_side():
     assert _rows(ok(s)) == [{"id": 1, "v": "x", "w": 5}, {"id": 2, "v": "Y", "w": 6}]
 
 
-def test_parquet_without_key_column_asks_for_a_version():
+def test_parquet_without_key_column_matches_rows_by_content():
+    # (Phase 13: was a whole-file choice) one-column rows: an edit is a removal plus an addition
     base = _pq({"v": ["x", "y"]})
     s = find_plugin("x.parquet", base).merge(base, _pq({"v": ["x", "z"]}), _pq({"v": ["q", "y"]}), "x.parquet")
-    assert len(s.conflicts) == 1 and "no key column" in s.conflicts[0].description
+    assert not s.conflicts
+    assert sorted(r["v"] for r in _rows(s.build_output())) == ["q", "z"]
 
 
 # ---------------------------------------------------------------- #17 image diff
