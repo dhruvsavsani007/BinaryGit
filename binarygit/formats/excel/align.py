@@ -152,6 +152,10 @@ def _align(old_sigs: list, new_sigs: list) -> AxisMap:
                             if j is not None and old_sigs[i - 1] and old_sigs[i - 1] == new_sigs[j - 1])
     if non_empty == 0 or matched_non_empty < 0.6 * non_empty:
         return AxisMap.identity(n_old, n_new)
+    # an insertion plus a deletion that explains no more than leaving everything in place
+    # (identical neighbouring rows / columns) is not a move
+    if n_old == n_new and sum(1 for a, b in zip(old_sigs, new_sigs, strict=True) if a and a == b) >= matched_non_empty:
+        return AxisMap.identity(n_old, n_new)
     # reject alignments that do not actually move any content (padding noise)
     if all(m.fwd.get(i) == i for i in range(1, n_old + 1) if old_sigs[i - 1]):
         return AxisMap.identity(n_old, n_new)

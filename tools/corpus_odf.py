@@ -7,7 +7,9 @@ theirs one near the end.  With --resave both versions are opened and saved
 again by LibreOffice first, as a person would - LibreOffice then renumbers
 its automatic styles, which must not cause conflicts.  The merge must be
 clean, valid, contain both edits (and open in LibreOffice with
---libreoffice).  Editing the same paragraph on both sides must conflict.
+--libreoffice).  In text documents and slides, one side adding a word at the
+start of a paragraph and the other at its end must merge word by word;
+appending to the same paragraph on both sides must conflict.
 Files are only read.
 """
 
@@ -44,7 +46,7 @@ def targets(root, kind: str):
     return out
 
 
-def edit(data: bytes, which: str, mark: str) -> bytes:
+def edit(data: bytes, which: str, mark: str, start: bool = False) -> bytes:
     z = zipfile.ZipFile(io.BytesIO(data))
     parts = {n: z.read(n) for n in z.namelist() if not n.endswith("/")}
     order = [n for n in z.namelist() if not n.endswith("/") and n != "mimetype"]
@@ -54,6 +56,10 @@ def edit(data: bytes, which: str, mark: str) -> bytes:
     if len(ps) < 2:
         raise LookupError("fewer than two text paragraphs")
     p = ps[0] if which == "first" else ps[-1]
+    if start:
+        p.text = mark + (p.text or "")
+        parts["content.xml"] = doc.to_bytes()
+        return write_odf(parts["mimetype"].decode().strip(), parts, order)
     kids = [c for c in p.kids() if c.kind == "el"]
     if kids:
         kids[-1].tail = (kids[-1].tail or "") + mark
@@ -99,11 +105,27 @@ def check(path: Path, do_resave: bool, lo: bool) -> tuple[str, str]:
         fd = plugin.diff(data, resave(data, kind), path.name)
         if any(c.category == "format" for c in fd.changes):
             return "FAIL", f"an unchanged re-save shows formatting changes: {fd.changes[0].description}"
+    words = ""
+    if kind != "ods":
+        o3, t3 = edit(data, "first", "OURSW ", start=True), edit(data, "first", " THEIRSW")
+        if do_resave:
+            o3, t3 = resave(o3, kind), resave(t3, kind)
+        s3 = plugin.merge(data, o3, t3, path.name)
+        if s3.conflicts:
+            c = s3.conflicts[0]
+            return "FAIL", f"word-level: {c.description}: {str(c.ours)[:50]!r} / {str(c.theirs)[:50]!r}"
+        out3 = s3.build_output()
+        if not s3.validate(out3).ok:
+            return "FAIL", "word-level merge does not validate"
+        t = plugin.textconv(out3, path.name)
+        if "OURSW" not in t or "THEIRSW" not in t:
+            return "FAIL", "word-level merge lacks an edit"
+        words = ", words merged"
     o2, t2 = edit(data, "first", " OURS2"), edit(data, "first", " THEIRS2")
     s2 = plugin.merge(data, o2, t2, path.name)
     if not s2.conflicts:
         return "FAIL", "same paragraph edited on both sides did not conflict"
-    return "ok", f"{len(s.notes)} auto-merged, {len(rep.checks)} checks"
+    return "ok", f"{len(s.notes)} auto-merged, {len(rep.checks)} checks{words}"
 
 
 def main():

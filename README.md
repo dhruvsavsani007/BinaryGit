@@ -145,7 +145,7 @@ cd demo-repos/cell-conflicts && git merge feature && binarygit serve --repo .
 | `.xlsx`, `.xlsm`, `.xltx`, `.xltm` | Full structural | Full three-way |
 | `.docx`, `.docm`, `.dotx` | Paragraphs, tables, headers/footers, footnotes, comments, formatting, styles, media | Paragraph- and word-level three-way (tables cell by cell; styles, lists, notes merged by id; images carried over) |
 | `.pptx`, `.pptm`, `.potx` | Slides added / removed / moved, shape text, moved or resized shapes, speaker notes | Slide-, shape-, paragraph- and word-level three-way (colliding new slide/shape ids renumbered, with animations and connectors) |
-| `.odt`, `.ods`, `.odp` (LibreOffice) | Paragraphs, slides, sheet cells, pictures; LibreOffice's renumbered automatic styles are not reported | Paragraph-, cell- and element-level three-way; pictures as files |
+| `.odt`, `.ods`, `.odp` (LibreOffice) | Paragraphs, slides, sheet cells, pictures; LibreOffice's renumbered automatic styles are not reported | Word-level paragraphs; .ods cells on aligned rows and columns (inserted rows / columns move the other side's edits and formulas); pictures as files |
 | `.sqlite`, `.sqlite3`, `.db`, `.db3` | Schema and rows by primary key | Row- and cell-level three-way; schema objects by name |
 | `.json`, `.ipynb`, `.geojson` | Paths (`$.a.b[2]`) | Key- and item-level three-way, layout kept |
 | `.yaml`, `.yml`, `.toml` (merge needs `binarygit[yaml]` / `binarygit[toml]`) | Paths, with line numbers | Key- and item-level three-way; comments, quoting and every untouched line of ours kept |

@@ -1,0 +1,224 @@
+"""Phase 12: LibreOffice catches up - word-level paragraph merge for .odt /
+.odp, row and column alignment for .ods."""
+
+from __future__ import annotations
+
+import io
+import zipfile
+
+from binarygit.core.registry import find_plugin
+from tests.test_phase11 import NS, PARAS, odt
+
+ODS_MT = "application/vnd.oasis.opendocument.spreadsheet"
+
+
+def ok(s) -> bytes:
+    assert not s.conflicts, [(c.ref, c.description) for c in s.conflicts]
+    out = s.build_output()
+    rep = s.validate(out)
+    assert rep.ok, rep.errors
+    return out
+
+
+def content(data: bytes) -> str:
+    return zipfile.ZipFile(io.BytesIO(data)).read("content.xml").decode()
+
+
+# ---------------------------------------------------------------- word-level paragraphs
+
+def test_odt_two_edits_in_one_paragraph_merge_word_by_word():
+    p = find_plugin("a.odt")
+    base = odt(PARAS)
+    ours = odt(["First paragraph about the new plan."] + PARAS[1:], bold_name="T5")
+    theirs = odt(["First paragraph about the plan, revised."] + PARAS[1:], rsid="00777")
+    s = p.merge(base, ours, theirs, "a.odt")
+    out = ok(s)
+    assert "First paragraph about the new plan, revised." in p.textconv(out, "a.odt")
+    assert any("combined both branches" in n.description for n in s.notes)
+
+
+def test_odt_bold_on_one_side_and_text_edit_on_the_other():
+    p = find_plugin("a.odt")
+    base = odt(PARAS)
+    ours = odt([PARAS[0], "Second *bold paragraph* here.", PARAS[2]])          # bold extended
+    theirs = odt([PARAS[0], "Second *bold* paragraph here now.", PARAS[2]], bold_name="T8")
+    out = ok(p.merge(base, ours, theirs, "a.odt"))
+    xml = content(out)
+    assert ">bold paragraph</text:span> here now.</text:p>" in xml
+
+
+def test_odt_overlapping_word_edits_still_conflict():
+    p = find_plugin("a.odt")
+    base = odt(PARAS)
+    s = p.merge(base, odt(["First paragraph about the big plan."] + PARAS[1:]),
+                odt(["First paragraph about the small plan."] + PARAS[1:]), "a.odt")
+    assert len(s.conflicts) == 1 and s.conflicts[0].category == "paragraph"
+
+
+def test_odt_session_only_spans_are_ignored():
+    """LibreOffice wraps typed text in a span whose style only records the
+    editing session (rsid); that span must not block a word-level merge."""
+    from binarygit.formats.odf import write_odf
+    from tests.test_phase11 import ODT_MT
+
+    def doc(body: str) -> bytes:
+        c = (f'<?xml version="1.0" encoding="UTF-8"?><office:document-content {NS} office:version="1.3">'
+             '<office:automatic-styles><style:style style:name="T1" style:family="text">'
+             '<style:text-properties officeooo:rsid="0012ab"/></style:style></office:automatic-styles>'
+             f'<office:body><office:text>{body}</office:text></office:body></office:document-content>').encode()
+        st = f'<?xml version="1.0" encoding="UTF-8"?><office:document-styles {NS}><office:styles/></office:document-styles>'
+        return write_odf(ODT_MT, {"content.xml": c, "styles.xml": st.encode()}, ["content.xml", "styles.xml"])
+    base = doc('<text:p text:style-name="Standard">one two three four</text:p>')
+    ours = doc('<text:p text:style-name="Standard">one <text:span text:style-name="T1">TWO</text:span> three four</text:p>')
+    theirs = doc('<text:p text:style-name="Standard">one two three <text:span text:style-name="T1">FOUR</text:span></text:p>')
+    p = find_plugin("a.odt")
+    out = ok(p.merge(base, ours, theirs, "a.odt"))
+    assert "one TWO three FOUR" in p.textconv(out, "a.odt")
+
+
+# ---------------------------------------------------------------- .ods grids
+
+def _cell(v) -> str:
+    if v is None:
+        return "<table:table-cell/>"
+    if isinstance(v, str) and v.startswith("of:="):
+        return (f'<table:table-cell table:formula="{v}" office:value-type="float" office:value="0">'
+                "<text:p>0</text:p></table:table-cell>")
+    if isinstance(v, (int, float)):
+        return f'<table:table-cell office:value-type="float" office:value="{v}"><text:p>{v}</text:p></table:table-cell>'
+    return f'<table:table-cell office:value-type="string"><text:p>{v}</text:p></table:table-cell>'
+
+
+def _row(cells: list) -> str:
+    out, i = [], 0
+    while i < len(cells):                       # compress like LibreOffice
+        j = i
+        while j + 1 < len(cells) and cells[j + 1] == cells[i]:
+            j += 1
+        c = _cell(cells[i])
+        if j > i:
+            c = c.replace("<table:table-cell", f'<table:table-cell table:number-columns-repeated="{j - i + 1}"', 1)
+        out.append(c)
+        i = j + 1
+    pad = 1024 - len(cells)
+    return ("<table:table-row>" + "".join(out)
+            + f'<table:table-cell table:number-columns-repeated="{pad}"/></table:table-row>')
+
+
+def ods(sheets: dict[str, list[list]]) -> bytes:
+    from binarygit.formats.odf import write_odf
+    body = ""
+    for name, rows in sheets.items():
+        body += (f'<table:table table:name="{name}"><table:table-column table:number-columns-repeated="1024"/>'
+                 + "".join(_row(r) for r in rows)
+                 + f'<table:table-row table:number-rows-repeated="{1048576 - len(rows)}">'
+                   '<table:table-cell table:number-columns-repeated="1024"/></table:table-row></table:table>')
+    c = (f'<?xml version="1.0" encoding="UTF-8"?><office:document-content {NS} office:version="1.3">'
+         f'<office:automatic-styles/><office:body><office:spreadsheet>{body}</office:spreadsheet></office:body>'
+         '</office:document-content>').encode()
+    st = f'<?xml version="1.0" encoding="UTF-8"?><office:document-styles {NS}><office:styles/></office:document-styles>'
+    return write_odf(ODS_MT, {"content.xml": c, "styles.xml": st.encode()}, ["content.xml", "styles.xml"])
+
+
+def grid(data: bytes, sheet: str = "Data") -> dict:
+    from binarygit.formats.odf import OdfPackage, sheet_grids
+    return sheet_grids(OdfPackage(data))[sheet]
+
+
+BASE = [["id", "name", "qty"], [1, "apple", 10], [2, "pear", 20], [3, "plum", 30], [4, "fig", 40],
+        ["total", None, "of:=SUM([.C2:.C5])"]]
+
+
+def test_ods_row_inserted_on_one_side_moves_the_other_sides_edit():
+    p = find_plugin("a.ods")
+    base = ods({"Data": BASE})
+    ours_rows = BASE[:2] + [[9, "kiwi", 90]] + BASE[2:5] + [["total", None, "of:=SUM([.C2:.C6])"]]
+    theirs_rows = [r[:] for r in BASE]
+    theirs_rows[4][2] = 44                                       # fig qty, row 5
+    out = ok(p.merge(base, ods({"Data": ours_rows}), ods({"Data": theirs_rows}), "a.ods"))
+    g = grid(out)
+    assert g[(3, 2)] == "kiwi" and g[(6, 2)] == "fig" and g[(6, 3)] == 44
+    assert g[(7, 3)] == "of:=SUM([.C2:.C6])"
+
+
+def test_ods_formula_added_by_theirs_follows_rows_and_columns_ours_inserted():
+    p = find_plugin("a.ods")
+    base = ods({"Data": BASE})
+    ours_rows = [r[:1] + [None] + r[1:] for r in BASE]            # column B inserted
+    ours_rows[0][1] = "new"
+    ours_rows.insert(1, ["x", "y", "z", "w"])                    # and a row above the data
+    ours_rows[-1][3] = "of:=SUM([.D3:.D6])"
+    theirs_rows = [r[:] for r in BASE] + [["max", None, "of:=MAX([.C2:.C5])"]]
+    s = p.merge(base, ods({"Data": ours_rows}), ods({"Data": theirs_rows}), "a.ods")
+    g = grid(ok(s))
+    assert g[(8, 1)] == "max" and g[(8, 4)] == "of:=MAX([.D3:.D6])"
+    assert g[(7, 4)] == "of:=SUM([.D3:.D6])"
+    assert any("moved the other branch" in n.description for n in s.notes)
+
+
+def test_ods_rows_inserted_on_both_sides_and_repeated_cells():
+    p = find_plugin("a.ods")
+    rows = [["k", "a", "a", "a", "a"]] + [[i, "v", "v", "v", "v"] for i in range(1, 9)]
+    base = ods({"Data": rows})
+    ours = [r[:] for r in rows]
+    ours.insert(2, ["o1", "o", "o", "o", "o"])
+    ours[0][2] = "A2"                                             # edit inside a repeated run
+    theirs = [r[:] for r in rows]
+    theirs.insert(7, ["t1", "t", "t", "t", "t"])
+    theirs[0][4] = "A4"
+    g = grid(ok(p.merge(base, ods({"Data": ours}), ods({"Data": theirs}), "a.ods")))
+    col1 = [g.get((r, 1)) for r in range(1, 12)]
+    assert col1 == ["k", 1, "o1", 2, 3, 4, 5, 6, "t1", 7, 8]
+    assert [g[(1, c)] for c in range(2, 6)] == ["a", "A2", "a", "A4"]
+
+
+def test_ods_same_cell_conflict_after_alignment_and_manual_value():
+    p = find_plugin("a.ods")
+    base = ods({"Data": BASE})
+    ours_rows = [["header row"]] + [r[:] for r in BASE]
+    ours_rows[3][1] = "PEAR"
+    ours_rows[-1][2] = "of:=SUM([.C3:.C6])"
+    theirs_rows = [r[:] for r in BASE]
+    theirs_rows[2][1] = "Pear!"
+    s = p.merge(base, ods({"Data": ours_rows}), ods({"Data": theirs_rows}), "a.ods")
+    assert [(c.ref, c.ours, c.theirs) for c in s.conflicts] == [("B4", "PEAR", "Pear!")]
+    s.resolve(s.conflicts[0].id, "manual", "Pear (both)")
+    out = s.build_output()
+    assert s.validate(out).ok
+    assert grid(out)[(4, 2)] == "Pear (both)"
+
+
+def test_ods_other_sheets_formula_follows_rows_moved_in_a_sheet_only_ours_changed():
+    p = find_plugin("a.ods")
+    base = ods({"Data": BASE, "Report": [["fig"], ["of:=[$Data.C5]"]]})
+    ours_rows = [["header row"]] + [r[:] for r in BASE]
+    ours_rows[-1][2] = "of:=SUM([.C3:.C6])"
+    ours = ods({"Data": ours_rows, "Report": [["fig"], ["of:=[$Data.C6]"]]})
+    theirs = ods({"Data": BASE, "Report": [["fig", "pear"], ["of:=[$Data.C5]", "of:=[$Data.C3]"]]})
+    g = grid(ok(p.merge(base, ours, theirs, "a.ods")), "Report")
+    assert g[(2, 1)] == "of:=[$Data.C6]" and g[(2, 2)] == "of:=[$Data.C4]"
+
+
+def test_ods_translate_references():
+    from binarygit.formats.excel.align import AxisMap
+    from binarygit.formats.odsgrid import translate
+    rows = AxisMap(10, 11, fwd={i: i + (i >= 3) for i in range(1, 11)}, inserted=[3])
+    cols = AxisMap.identity(5)
+    maps = {"Data": (rows, cols), "Other Sheet": (AxisMap.identity(9), AxisMap.identity(9))}
+    f = "of:=SUM([.A1:.B5])+[.$C$7]+['Other Sheet'.A5]+[$Data.A9]&\"[.A9]\""
+    assert translate(f, "Data", maps) == "of:=SUM([.A1:.B6])+[.$C$8]+['Other Sheet'.A5]+[$Data.A10]&\"[.A9]\""
+    gone = AxisMap(10, 9, fwd={i: (None if i == 4 else i - (i > 4)) for i in range(1, 11)}, deleted=[4])
+    assert translate("of:=[.A4]", "Data", {"Data": (gone, cols)}) is None
+    assert translate("of:=SUM([.A4:.A6])", "Data", {"Data": (gone, cols)}) == "of:=SUM([.A4:.A5])"
+
+
+def test_ods_row_deleted_on_one_side_and_edited_on_the_other_conflicts():
+    p = find_plugin("a.ods")
+    base = ods({"Data": BASE})
+    ours_rows = [r[:] for r in BASE]
+    del ours_rows[2]                                              # pear deleted
+    ours_rows[-1][2] = "of:=SUM([.C2:.C4])"
+    theirs_rows = [r[:] for r in BASE]
+    theirs_rows[2][2] = 25                                        # pear's qty changed
+    s = p.merge(base, ods({"Data": ours_rows}), ods({"Data": theirs_rows}), "a.ods")
+    assert s.conflicts

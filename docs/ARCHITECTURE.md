@@ -64,6 +64,8 @@ binarygit/
     parquet_plugin.py        Parquet (pyarrow): schema/row diff, keyed row/cell merge, rewrite with ours' settings
     yamltoml.py              YAML / TOML: JSON-engine merge applied to ours' round-trip document, untouched lines kept
     odf.py                   OpenDocument (.odt/.ods/.odp): automatic styles renamed by content, tree merge
+    odfwords.py              one ODF paragraph changed on both branches merged word by word (spans, links, fields)
+    odsgrid.py               .ods sheets merged on aligned grids (Excel's row/column alignment), formulas translated
     image_plugin.py          images (Pillow): size/format/mode and changed-pixel diff, side choice on merge
     tablediff.py             keyed-table diff + grid payload (SQLite, Parquet)
     grid.py                  generic value-grid diff/merge (CSV, legacy readers)
@@ -393,7 +395,7 @@ All of them share one idea: align, then diff3.
 | SQLite | Up to 2 million rows; no common ancestor → no row merge | Bigger databases are compared as whole files; without a base the merge is refused |
 | Parquet | Rows need a key column; up to 500,000 rows | Without a key column (or with different schema changes on both sides) a merge takes one side or asks. The merged file is rewritten (ours' codec, row-group size and schema metadata), so its bytes differ from both sides |
 | YAML / TOML | Round-trip libraries are optional extras | Without `ruamel.yaml` / `tomlkit` the merge is refused (diffs still work). Anchors and aliases are merged as plain values; a key renamed on one side is a removal plus an addition |
-| LibreOffice | Paragraphs and cells are merge units; embedded objects are merged as XML trees | Two edits to the same paragraph conflict (no word-level merge yet); spreadsheet rows inserted on both sides near each other may conflict, there is no row alignment like Excel's |
+| LibreOffice | Paragraphs merge word by word; spreadsheet cells merge on aligned rows and columns | Overlapping word edits conflict. Rows (or columns) inserted by both branches at the same place conflict. Sheets with row groups, header rows or column groups use the element merge (no alignment). Named ranges, validations and conditional formats are not moved with rows the other branch inserted. Formula cells whose results ours and theirs computed differently are written without a cached result (LibreOffice calculates them on opening; other readers see no value) |
 | Images | Pixels are not merged | A merge takes the changed side or asks; animated images are compared by their first frame |
 | openpyxl-free writing | Only modelled sheet elements are merged at element level | Unmodelled sheet content (drawing anchors, page setup, x14 extensions) is merged as a whole per sheet ("skeleton"); both sides changed -> `sheet_objects` conflict. Hyperlinks and autofilters are modelled individually |
 | Part paths | Parts are matched by path | Parts *added* on both sides at the same path are kept as two parts (theirs renamed, references redirected). An existing part changed on both sides is a `part` conflict |
@@ -421,7 +423,8 @@ All of them share one idea: align, then diff3.
 | 10 | Generated corpus in CI; charts, images and notes that move with rows; word-level Word/PowerPoint paragraph merge; table merge by column; git mergetool / difftool; checks and PR reports for every format; lazy sheet parsing and faster cell history | Done |
 | 11 | Windows installer (Inno Setup), code signing and PyPI publishing in the release workflow | Done |
 | 12 | YAML / TOML, LibreOffice formats, Parquet row merge, image diff | Done |
-| Next | Word-level merge for LibreOffice paragraphs; row alignment for .ods. Parsing sheets in worker processes was measured and rejected: rebuilding the parsed cells in the main process costs half as much as parsing them, so three versions of one sheet would gain under 10% | Planned |
+| 13 | Word-level merge for LibreOffice paragraphs and table cells; row and column alignment for .ods with formula translation; LibreOffice-driven .ods regression harness | Done |
+| Next | Chart- and shape-level merges; threaded comments; Parquet without a key column. Parsing sheets in worker processes was measured and rejected: rebuilding the parsed cells in the main process costs half as much as parsing them, so three versions of one sheet would gain under 10% | Planned |
 
 ## 8. Writing a plugin
 

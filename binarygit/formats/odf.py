@@ -2,8 +2,10 @@
 
 An ODF file is a ZIP with ``content.xml``, ``styles.xml``, ``meta.xml``,
 ``settings.xml``, a manifest and pictures.  The XML parts are merged element
-by element with the tree merger (paragraphs as units; styles, sheets, slides,
-frames and manifest entries by name), other files as whole files.
+by element with the tree merger (paragraphs as units; styles, sheets, slides
+and frames by name), other files as whole files.  A paragraph changed on both
+branches is merged word by word (odfwords.py); spreadsheet sheets changed on
+both branches are merged on aligned rows and columns first (odsgrid.py).
 
 LibreOffice renumbers its *automatic* styles (P1, T3, ce5 ...) on every
 save, so the same formatting has different names in different versions.
@@ -27,6 +29,7 @@ from binarygit.core.model import (CAT_ADDED, CAT_DELETED, CAT_FORMAT, CAT_METADA
 from binarygit.core.opc import Package
 from binarygit.core.plugin import Capabilities, FormatPlugin
 from binarygit.core.xmltree import XDoc, XNode, parse
+from binarygit.formats.odfwords import EMPTY_STYLES, merge_paragraph
 from binarygit.formats.treemerge import Profile, TreeMerger, materialize
 
 MIMETYPES = {
@@ -37,6 +40,7 @@ MIMETYPES = {
     "application/vnd.oasis.opendocument.presentation": "odp",
     "application/vnd.oasis.opendocument.presentation-template": "odp",
 }
+MANIFEST = "META-INF/manifest.xml"
 NOISE_PARTS = ("Thumbnails/thumbnail.png", "layout-cache", "manifest.rdf")   # regenerated on every save: ours wins
 RSID = {"officeooo:rsid", "officeooo:paragraph-rsid"}
 # attributes that change on every save without anyone editing (save-time fields, ids)
@@ -102,6 +106,14 @@ def _canon(n: XNode, names: dict[str, str]) -> str:
     return f"<{n.tag}{attrs}>{(n.text or '').strip()}{kids}</{n.tag}>"
 
 
+def _no_properties(d: XNode) -> bool:
+    """A text style that only records the editing session (rsid)."""
+    return (d.tag == "style:style" and d.attrs.get("style:family") == "text"
+            and set(d.attrs) <= {"style:name", "style:family"}
+            and all(c.kind == "el" and c.tag == "style:text-properties" and set(c.attrs) <= RSID and not c.kids()
+                    for c in d.kids()))
+
+
 def canonical_auto_styles(root: XNode) -> dict[str, str]:
     """Rename the automatic styles of one XML part after their definitions
     (and update every reference); duplicates are folded into one."""
@@ -117,6 +129,8 @@ def canonical_auto_styles(root: XNode) -> dict[str, str]:
             prefix = re.match(r"[A-Za-z_]*", old).group(0) or "S"
             h = hashlib.sha1((d.tag + _canon(d, names)).encode()).hexdigest()[:10]
             new[old] = f"{prefix}_{h}"
+            if _no_properties(d):
+                EMPTY_STYLES.add(new[old])
         if new == names:
             break
         names = new
@@ -280,16 +294,21 @@ ATOMIC = {"text:p", "text:h", "table:table-cell", "table:covered-table-cell", "s
           "number:currency-style", "number:percentage-style", "number:text-style", "number:boolean-style"}
 META_NOISE = {"meta:editing-cycles", "meta:editing-duration", "dc:date", "meta:generator", "meta:document-statistic",
               "meta:print-date", "meta:printed-by"}
+CHART_LAYOUT = {"svg:x", "svg:y", "svg:width", "svg:height"}
 KINDS = {"text:p": "paragraph", "text:h": "heading", "table:table-cell": "cell", "table:table-row": "row",
          "table:table": "sheet", "draw:page": "slide", "draw:frame": "frame", "style:style": "style"}
 
 
 class OdfProfile(Profile):
-    def __init__(self, part: str):
+    def __init__(self, part: str, kind: str = "odt", open_cells: bool = False, chart: bool = False):
         self.part = part
+        self.kind = kind
+        self.open_cells = open_cells
+        self.chart = chart
 
     def ignore_attr(self, name: str) -> bool:
-        return name in NOISE_ATTRS
+        # a chart's legend / plot area positions are laid out again whenever its data changes
+        return name in NOISE_ATTRS or (self.chart and name in CHART_LAYOUT)
 
     def ident(self, n: XNode) -> str | None:
         a = IDENT.get(n.tag)
@@ -299,11 +318,23 @@ class OdfProfile(Profile):
         return f"{a}={v}" if v is not None else None
 
     def atomic(self, n: XNode) -> bool:
+        if self.open_cells and n.tag == "table:table-cell":
+            return False
         return n.tag in ATOMIC
+
+    def merge_atomic(self, b: XNode, o: XNode, t: XNode) -> XNode | None:
+        if o.tag in ("text:p", "text:h"):
+            return merge_paragraph(b, o, t, self.ignore_attr, merge_node=self.merge_nested)
+        if o.tag == "table:table-cell" and self.kind != "ods":
+            # a table cell in a text document or slide: merge its paragraphs one by one
+            return OdfProfile(self.part, self.kind, open_cells=True).merge_nested(b, o, t)
+        return None
 
     def prefer_ours(self, n: XNode) -> bool:
         # automatic styles are rebuilt from all versions after the merge (union by hash name)
-        return self.part.endswith("settings.xml") or n.tag in META_NOISE or n.tag == "office:automatic-styles"
+        return (self.part.endswith("settings.xml") or n.tag in META_NOISE or n.tag == "office:automatic-styles"
+                # a chart's copy of its data: LibreOffice reads the cells again when it opens the file
+                or (self.chart and n.tag == "table:table"))
 
     def sim_text(self, n: XNode) -> str | None:
         if n.tag in ("text:p", "text:h", "table:table-cell"):
@@ -372,10 +403,16 @@ class OdfMergeSession(MergeSession):
         self.trees: dict[str, TreeMerger] = {}
         self.docs: dict[str, XDoc] = {}
         self.files: dict[str, bytes | None] = {}         # non-XML parts: chosen bytes (None = removed)
+        if self.o.kind == "ods" and self.b is not None:
+            self._align_sheets()
         names = list(self.o.order) + [n for n in self.t.order if n not in self.o.parts]
         bparts = self.b.parts if self.b else {}
         for n in names + [n for n in bparts if n not in self.o.parts and n not in self.t.parts]:
             if n == "mimetype" or n in self.files or n in self.trees:
+                continue
+            if n == MANIFEST:
+                # LibreOffice writes the file list again on every save: it is rebuilt from the merged parts
+                self.files[n] = self.o.parts.get(n)
                 continue
             bo, oo, to = bparts.get(n), self.o.parts.get(n), self.t.parts.get(n)
             if is_xml_part(n) and oo is not None and to is not None:
@@ -383,10 +420,49 @@ class OdfMergeSession(MergeSession):
                 continue
             self._merge_file(n, bo, oo, to)
 
+    def _align_sheets(self) -> None:
+        """Sheets changed on both branches (and, when rows or columns moved,
+        every changed sheet) are merged on aligned grids first; the merged
+        rows and columns are then put into all three versions, so the element
+        merge that follows sees them as unchanged."""
+        from binarygit.formats.odsgrid import ROW, COL, GridMerge
+        docs = [p.doc("content.xml") for p in (self.b, self.o, self.t)]
+        if any(d is None for d in docs):
+            return
+        tables = [{t.attrs.get("table:name", ""): t for t in d.root.iter("table:table")} for d in docs]
+        tb, to, tt = tables
+        names = [n for n in to if n in tb and n in tt]
+        ign = OdfProfile("content.xml").ignore_attr
+
+        def key(x):
+            from binarygit.formats.odfwords import canon
+            return canon(x, ign)
+        kb = {n: key(tb[n]) for n in names}
+        changed_o = {n for n in names if key(to[n]) != kb[n]}
+        changed_t = {n for n in names if key(tt[n]) != kb[n]}
+        if not changed_o or not changed_t:
+            return
+        gm = GridMerge(ign, _cell_value)
+        plans = gm.plan(names, tb, to, tt, changed_o, changed_t)
+        if gm.recalc:
+            self.notes.append(MergeNote("both", "Formulas whose results both branches changed are written without "
+                                                "their old results; LibreOffice calculates them when it opens the file"))
+        for n, plan in plans.items():
+            for t in (tb[n], to[n], tt[n]):
+                kids = t.kids()
+                first = next((i for i, c in enumerate(kids) if c.kind == "el" and c.tag in (ROW, COL)), len(kids))
+                keep = [c for c in kids if not (c.kind == "el" and c.tag in (ROW, COL))]
+                at = sum(1 for c in kids[:first] if not (c.kind == "el" and c.tag in (ROW, COL)))
+                t.children = keep[:at] + plan.cols + plan.rows + keep[at:]
+                t.slots = None
+            self.conflicts += plan.conflicts
+            self.notes += plan.notes
+
     def _merge_xml(self, n: str) -> None:
         bd = self.b.doc(n) if self.b else None
         od, td = self.o.doc(n), self.t.doc(n)
-        tm = TreeMerger(OdfProfile(n), self.conflicts, self.notes, n)
+        chart = next(od.root.iter("office:chart"), None) is not None
+        tm = TreeMerger(OdfProfile(n, self.o.kind, chart=chart), self.conflicts, self.notes, n)
         tm.merge(bd.root if bd else None, od.root, td.root)
         self.trees[n] = tm
         self.docs[n] = od
@@ -460,7 +536,7 @@ class OdfMergeSession(MergeSession):
         for n, data in self.files.items():
             if data is not None:
                 parts[n] = data
-        parts["META-INF/manifest.xml"] = _fix_manifest(parts.get("META-INF/manifest.xml"), parts, self.o.mimetype)
+        parts[MANIFEST] = _fix_manifest(parts.get(MANIFEST), parts, self.o.mimetype, self.t.parts.get(MANIFEST))
         order = [n for n in self.o.order if n in parts and n != "mimetype"]
         order += [n for n in parts if n not in order and n != "mimetype"]
         return write_odf(self.o.mimetype, parts, order)
@@ -509,8 +585,10 @@ class OdfMergeSession(MergeSession):
         return rep
 
 
-def _fix_manifest(data: bytes | None, parts: dict[str, bytes], mimetype: str) -> bytes:
-    """Every file listed, nothing listed that is not in the package."""
+def _fix_manifest(data: bytes | None, parts: dict[str, bytes], mimetype: str, other: bytes | None = None) -> bytes:
+    """Every file listed, nothing listed that is not in the package; entries
+    only ``other`` (theirs' manifest) has - an embedded object's folder, a
+    media type - are taken from it."""
     if data is None:
         data = (b'<?xml version="1.0" encoding="UTF-8"?>\n<manifest:manifest xmlns:manifest='
                 b'"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.2">'
@@ -527,9 +605,22 @@ def _fix_manifest(data: bytes | None, parts: dict[str, bytes], mimetype: str) ->
             if p != "/" and not p.endswith("/") and p not in parts:
                 continue
         keep.append(c)
+    theirs: dict[str, XNode] = {}
+    if other:
+        try:
+            theirs = {e.attrs.get("manifest:full-path", ""): e
+                      for e in parse(other, "manifest").root.iter("manifest:file-entry")}
+        except Exception:  # noqa: BLE001 - unreadable: guess media types
+            theirs = {}
+    folders = {posixpath.dirname(n) + "/" for n in parts if "/" in n}
+    for path, e in theirs.items():                    # embedded objects' folders theirs added
+        if path.endswith("/") and path != "/" and path not in listed and path in folders:
+            keep.append(e.copy())
+            listed.add(path)
     for n in parts:
         if n not in listed and not n.startswith("META-INF/"):
-            e = XNode("el", "manifest:file-entry", {"manifest:full-path": n, "manifest:media-type": _media_type(n)})
+            e = theirs[n].copy() if n in theirs else XNode(
+                "el", "manifest:file-entry", {"manifest:full-path": n, "manifest:media-type": _media_type(n)})
             e.empty = True
             keep.append(e)
     root.children = keep
