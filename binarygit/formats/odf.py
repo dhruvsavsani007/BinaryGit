@@ -47,13 +47,59 @@ RSID = {"officeooo:rsid", "officeooo:paragraph-rsid"}
 NOISE_ATTRS = RSID | {"xml:id", "text:date-value", "text:time-value", "text:continue-list"}
 
 
+def _style_names(k: str, v: str) -> list[str]:
+    """The style names an attribute refers to (``*-class-names`` hold several)."""
+    if k.endswith("class-names"):
+        return v.split()
+    return [v] if _style_ref(k) else []
+
+
+def used_auto_styles(root: XNode) -> set[str] | None:
+    """Automatic styles the part uses - directly, or through another used
+    automatic style (parent, list, data or page-layout style); None when the
+    part has no automatic styles."""
+    auto = next((c for c in root.kids() if c.kind == "el" and c.tag == "office:automatic-styles"), None)
+    if auto is None:
+        return None
+    defs = {c.attrs["style:name"]: c for c in auto.kids() if c.kind == "el" and "style:name" in c.attrs}
+    used: set[str] = set()
+    todo: list[str] = []
+
+    def note(n: XNode) -> None:
+        for k, v in n.attrs.items():
+            for name in _style_names(k, v):
+                if name in defs and name not in used:
+                    used.add(name)
+                    todo.append(name)
+
+    def scan(n: XNode) -> None:
+        if n is auto:
+            return
+        note(n)
+        for c in n.kids():
+            if c.kind == "el":
+                scan(c)
+    scan(root)
+    while todo:
+        for x in defs[todo.pop()].iter():
+            note(x)
+    return used
+
+
 def doc_key(root: XNode) -> str:
-    """Comparable form of a whole part: save noise left out, automatic styles in name order."""
+    """Comparable form of a whole part: save noise left out - automatic styles
+    nothing uses (LibreOffice writes leftovers on some saves and not on
+    others), the order of automatic styles and of manifest entries."""
+    used = used_auto_styles(root)
+
     def walk(n: XNode) -> str:
         attrs = "".join(f' {k}="{v}"' for k, v in sorted(n.attrs.items()) if k not in NOISE_ATTRS)
         kids = [c for c in n.kids() if c.kind == "el"]
         if n.tag == "office:automatic-styles":
-            kids = sorted(kids, key=lambda c: c.attrs.get("style:name", ""))
+            kids = sorted((c for c in kids if used is None or "style:name" not in c.attrs or c.attrs["style:name"] in used),
+                          key=lambda c: c.attrs.get("style:name", ""))
+        elif n.tag == "manifest:manifest":
+            kids = sorted(kids, key=lambda c: c.attrs.get("manifest:full-path", ""))
         inner = "".join(walk(c) + (c.tail or "").strip() for c in kids)
         text = "" if volatile(n) else (n.text or "").strip()
         return f"<{n.tag}{attrs}>{text}{inner}</{n.tag}>"
@@ -507,19 +553,24 @@ class OdfMergeSession(MergeSession):
                 if c.kind == "el" and "style:name" in c.attrs:
                     defs.setdefault(c.attrs["style:name"], c)
         used: set[str] = set()
-        for x in root.iter():
+
+        def scan(x: XNode) -> None:          # everything but the automatic styles themselves
             if x is auto:
-                continue
+                return
             for k, v in x.attrs.items():
-                if _style_ref(k) and v in defs:
-                    used.add(v)
+                used.update(n for n in _style_names(k, v) if n in defs)
+            for c in x.kids():
+                if c.kind == "el":
+                    scan(c)
+        scan(root)
         todo = list(used)
         while todo:                          # styles refer to other automatic styles
             for x in defs[todo.pop()].iter():
                 for k, v in x.attrs.items():
-                    if _style_ref(k) and v in defs and v not in used:
-                        used.add(v)
-                        todo.append(v)
+                    for n in _style_names(k, v):
+                        if n in defs and n not in used:
+                            used.add(n)
+                            todo.append(n)
         auto.children = [c.copy() for name, c in defs.items() if name in used]
         auto.slots = None
         auto.empty = not auto.children

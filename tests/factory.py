@@ -84,6 +84,21 @@ def build(mod: Mod = None, *, chart: bool = False, image: bool = False, table: b
         mod(wb)
     out = io.BytesIO()
     wb.save(out)
+    return fixed_timestamps(out.getvalue())
+
+
+def fixed_timestamps(data: bytes) -> bytes:
+    """openpyxl stamps docProps/core.xml with the time of saving: two builds a
+    second apart would differ in their 'modified' property.  Pin it, so equal
+    builds are equal."""
+    zin = zipfile.ZipFile(io.BytesIO(data))
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zout:
+        for info in zin.infolist():
+            body = zin.read(info.filename)
+            if info.filename == "docProps/core.xml":
+                body = re.sub(rb"(<dcterms:(?:created|modified)\b[^>]*>)[^<]*", rb"\g<1>2026-01-01T00:00:00Z", body)
+            zout.writestr(info, body)
     return out.getvalue()
 
 

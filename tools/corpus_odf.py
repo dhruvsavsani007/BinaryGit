@@ -70,17 +70,37 @@ def edit(data: bytes, which: str, mark: str, start: bool = False) -> bytes:
 
 
 def first_difference(a: bytes, b: bytes) -> str:
-    """Where two saves of a file differ after save noise is removed (for the log)."""
-    from binarygit.formats.odf import doc_key, is_xml_part
+    """Where two saves of a file differ after save noise is removed (for the
+    log): the parts the diff compares, automatic styles found in one save only
+    (and whether the part uses them), then the first differing position."""
+    from binarygit.formats.odf import NOISE_PARTS, doc_key, is_xml_part, used_auto_styles
     oa, ob = OdfPackage(a), OdfPackage(b)
+    out = []
     for part in sorted(set(oa.parts) & set(ob.parts)):
-        if not is_xml_part(part):
+        if not is_xml_part(part) or part.startswith("META-INF/") or part in NOISE_PARTS \
+                or part.endswith(("settings.xml", "meta.xml")):
             continue
-        ka, kb = doc_key(oa.doc(part).root), doc_key(ob.doc(part).root)
-        if ka != kb:
-            i = next((k for k, (x, y) in enumerate(zip(ka, kb, strict=False)) if x != y), min(len(ka), len(kb)))
-            return f"\n      {part} differs at {i}:\n      before: {ka[max(0, i - 150):i + 150]}\n      after:  {kb[max(0, i - 150):i + 150]}"
-    return ""
+        ra, rb = oa.doc(part).root, ob.doc(part).root
+        ka, kb = doc_key(ra), doc_key(rb)
+        if ka == kb:
+            continue
+
+        def autos(root):
+            auto = next((c for c in root.kids() if c.kind == "el" and c.tag == "office:automatic-styles"), None)
+            return {c.attrs["style:name"]: c for c in (auto.kids() if auto is not None else [])
+                    if c.kind == "el" and "style:name" in c.attrs}
+        da, db = autos(ra), autos(rb)
+        ua, ub = used_auto_styles(ra) or set(), used_auto_styles(rb) or set()
+        for label, only, defs, used in (("before only", da.keys() - db.keys(), da, ua),
+                                        ("after only", db.keys() - da.keys(), db, ub)):
+            for name in sorted(only)[:4]:
+                d = defs[name]
+                out.append(f"      {part}: automatic style {name} {label} ({'used' if name in used else 'unused'}): "
+                           f"{d.tag} {dict(list(d.attrs.items())[:4])}")
+        i = next((k for k, (x, y) in enumerate(zip(ka, kb, strict=False)) if x != y), min(len(ka), len(kb)))
+        out.append(f"      {part} differs at {i}:\n      before: {ka[max(0, i - 150):i + 150]}\n"
+                   f"      after:  {kb[max(0, i - 150):i + 150]}")
+    return ("\n" + "\n".join(out)) if out else ""
 
 
 def resave(data: bytes, kind: str) -> bytes:

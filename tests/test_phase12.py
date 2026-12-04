@@ -254,3 +254,40 @@ def test_odf_auto_updating_date_fields_are_save_noise():
     fixed_a = doc(date("2026-12-02", "02/12/2026", fixed=True))
     fixed_b = doc(date("2026-12-04", "04/12/2026", fixed=True))
     assert not p.diff(fixed_a, fixed_b, "a.odt").identical               # typed by someone: a change
+
+
+def test_odf_unused_automatic_styles_and_manifest_order_are_save_noise():
+    """Newer LibreOffice writes leftover automatic styles nothing uses on some
+    saves and not on others, and orders the manifest differently: neither is
+    a change.  A change to a style that is used still is."""
+    from binarygit.formats.odf import OdfPackage, doc_key, used_auto_styles
+    p = find_plugin("a.odt")
+    base = odt(PARAS)
+
+    def with_parts(data: bytes, edit) -> bytes:
+        from binarygit.formats.odf import write_odf
+        z = zipfile.ZipFile(io.BytesIO(data))
+        parts = {n: z.read(n) for n in z.namelist() if n != "mimetype"}
+        edit(parts)
+        return write_odf(z.read("mimetype").decode(), parts, list(parts))
+
+    def add_unused(parts):
+        parts["content.xml"] = parts["content.xml"].replace(
+            b"</office:automatic-styles>",
+            b'<style:style style:name="T99" style:family="text"><style:text-properties fo:color="#ff0000"/>'
+            b"</style:style></office:automatic-styles>")
+
+    def reorder_manifest(parts):
+        m = parts["META-INF/manifest.xml"].decode()
+        a = '<manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/>'
+        b = '<manifest:file-entry manifest:full-path="styles.xml" manifest:media-type="text/xml"/>'
+        parts["META-INF/manifest.xml"] = m.replace(a + b, b + a).encode()
+    noisy = with_parts(base, lambda parts: (add_unused(parts), reorder_manifest(parts)))
+    assert p.diff(base, noisy, "a.odt").identical
+    a, b = OdfPackage(base), OdfPackage(noisy)
+    assert doc_key(a.doc("META-INF/manifest.xml").root) == doc_key(b.doc("META-INF/manifest.xml").root)
+    assert len(used_auto_styles(b.doc("content.xml").root)) == 1          # only the bold style is used
+    # the bold style (used by paragraph 2) made red: a real formatting change
+    recoloured = with_parts(base, lambda parts: parts.__setitem__("content.xml", parts["content.xml"].replace(
+        b'fo:font-weight="bold"', b'fo:font-weight="bold" fo:color="#ff0000"')))
+    assert not p.diff(base, recoloured, "a.odt").identical
