@@ -29,7 +29,7 @@ from binarygit.core.model import (CAT_ADDED, CAT_DELETED, CAT_FORMAT, CAT_METADA
 from binarygit.core.opc import Package
 from binarygit.core.plugin import Capabilities, FormatPlugin
 from binarygit.core.xmltree import XDoc, XNode, parse
-from binarygit.formats.odfwords import EMPTY_STYLES, merge_paragraph
+from binarygit.formats.odfwords import EMPTY_STYLES, merge_paragraph, volatile
 from binarygit.formats.treemerge import Profile, TreeMerger, materialize
 
 MIMETYPES = {
@@ -55,7 +55,8 @@ def doc_key(root: XNode) -> str:
         if n.tag == "office:automatic-styles":
             kids = sorted(kids, key=lambda c: c.attrs.get("style:name", ""))
         inner = "".join(walk(c) + (c.tail or "").strip() for c in kids)
-        return f"<{n.tag}{attrs}>{(n.text or '').strip()}{inner}</{n.tag}>"
+        text = "" if volatile(n) else (n.text or "").strip()
+        return f"<{n.tag}{attrs}>{text}{inner}</{n.tag}>"
     return walk(root)
 
 
@@ -103,7 +104,8 @@ def _canon(n: XNode, names: dict[str, str]) -> str:
     attrs = "".join(f' {k}="{names.get(v, v) if _style_ref(k) else v}"' for k, v in sorted(n.attrs.items())
                     if k != "style:name" and k not in NOISE_ATTRS)
     kids = "".join(_canon(c, names) for c in n.kids() if c.kind == "el")
-    return f"<{n.tag}{attrs}>{(n.text or '').strip()}{kids}</{n.tag}>"
+    text = "" if volatile(n) else (n.text or "").strip()
+    return f"<{n.tag}{attrs}>{text}{kids}</{n.tag}>"
 
 
 def _no_properties(d: XNode) -> bool:
@@ -174,6 +176,8 @@ def text_of(n: XNode) -> str:
                 out.append("\t")
             elif c.tag == "text:line-break":
                 out.append("\n")
+            elif volatile(c):                      # refilled on every save: its kind, not its value
+                out.append("‹" + c.tag.split(":", 1)[1].replace("-", " ") + "›")
             elif c.tag not in ("office:annotation", "text:note"):
                 out.append(c.text or "")
                 walk(c)
@@ -305,6 +309,9 @@ class OdfProfile(Profile):
         self.kind = kind
         self.open_cells = open_cells
         self.chart = chart
+
+    def volatile_text(self, n: XNode) -> bool:
+        return volatile(n)
 
     def ignore_attr(self, name: str) -> bool:
         # a chart's legend / plot area positions are laid out again whenever its data changes

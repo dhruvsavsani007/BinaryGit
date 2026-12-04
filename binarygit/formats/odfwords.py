@@ -36,12 +36,23 @@ PARAS = ("text:p", "text:h")
 EMPTY_STYLES: set[str] = set()
 
 
+# Fields LibreOffice fills in again on every save (a footer's current date and time, the
+# "last modified" date ...): their shown text is not content - unless the field is fixed.
+VOLATILE_FIELDS = {"text:date", "text:time", "text:modification-date", "text:modification-time",
+                   "text:editing-duration", "text:editing-cycles", "text:print-date", "text:print-time"}
+
+
+def volatile(n: XNode) -> bool:
+    return n.kind == "el" and n.tag in VOLATILE_FIELDS and n.attrs.get("text:fixed") != "true"
+
+
 def canon(n: XNode, ign: Callable[[str], bool], tail: bool = False) -> str:
     if n.kind != "el":
         return f"<{n.kind}:{n.text}>" + ((n.tail or "") if tail else "")
     attrs = "".join(f' {k}="{v}"' for k, v in sorted(n.attrs.items()) if not ign(k))
     inner = "".join(canon(c, ign, True) for c in n.kids())
-    return f"<{n.tag}{attrs}>{n.text or ''}{inner}</{n.tag}>" + ((n.tail or "") if tail else "")
+    text = "" if volatile(n) else n.text or ""
+    return f"<{n.tag}{attrs}>{text}{inner}</{n.tag}>" + ((n.tail or "") if tail else "")
 
 
 @dataclass

@@ -200,6 +200,9 @@ def test_vscode_extension_manifest_matches_binarygit():
     pkg = json.loads((ROOT / "vscode" / "package.json").read_text(encoding="utf-8"))
     assert pkg["version"] == __version__                                   # released together
     assert pkg["main"] == "./out/extension.js" and pkg["activationEvents"] == ["onStartupFinished"]
+    # vsce writes a *file* named after --out when that folder is missing (fresh CI checkout): create it first
+    assert "mkdirSync('../dist'" in pkg["scripts"]["package"] and pkg["scripts"]["package"].endswith("--out ../dist/")
+    assert (ROOT / "vscode" / "LICENSE").exists()
     cmds = {c["command"] for c in pkg["contributes"]["commands"]}
     assert {"binarygit.openMerge", "binarygit.openDiff", "binarygit.showConflicts", "binarygit.openApp"} <= cmds
     links = (ROOT / "vscode" / "src" / "links.ts").read_text(encoding="utf-8")

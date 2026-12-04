@@ -42,6 +42,11 @@ class Profile:
         """Child nodes that do not count for equality (e.g. Word's proofErr)."""
         return False
 
+    def volatile_text(self, n: XNode) -> bool:
+        """Elements whose text the program writes again on every save (a date
+        field): the text does not count for equality, and ours' is kept."""
+        return False
+
     def sim_text(self, n: XNode) -> str | None:
         """Text used to pair edited elements (default: canonical XML)."""
         return None
@@ -130,7 +135,7 @@ class TreeMerger:
             return f"<?{n.tag} {n.text}?>"
         attrs = "".join(f' {k}="{v}"' for k, v in sorted(n.attrs.items()) if not self.p.ignore_attr(k))
         parts = [f"<{n.tag}{attrs}>"]
-        if n.text and n.text.strip():
+        if n.text and n.text.strip() and not self.p.volatile_text(n):
             parts.append(n.text)
         for c in n.kids():
             if self.p.ignore_node(c):
@@ -217,8 +222,12 @@ class TreeMerger:
             self._attr_conflict(r, k, bv, ov, tv, path)
         # text
         nb, no, nt = (x.text if x.text.strip() else "" for x in (b, o, t))
-        ok, v = merge_text(nb, no, nt)
-        r.text = (t.text if v == nt and no == nb else o.text) if ok else o.text
+        if self.p.volatile_text(o):
+            ok, v = True, no
+            r.text = o.text
+        else:
+            ok, v = merge_text(nb, no, nt)
+            r.text = (t.text if v == nt and no == nb else o.text) if ok else o.text
         if not ok:
             self._text_conflict(r, b.text, o.text, t.text, path)
         # children

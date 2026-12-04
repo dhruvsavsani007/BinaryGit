@@ -222,3 +222,35 @@ def test_ods_row_deleted_on_one_side_and_edited_on_the_other_conflicts():
     theirs_rows[2][2] = 25                                        # pear's qty changed
     s = p.merge(base, ods({"Data": ours_rows}), ods({"Data": theirs_rows}), "a.ods")
     assert s.conflicts
+
+
+def test_odf_auto_updating_date_fields_are_save_noise():
+    """LibreOffice refills a footer's current-date/time field on every save
+    (newer versions show the time too): not a change, not a conflict.  A fixed
+    date field is content."""
+    from binarygit.formats.odf import write_odf
+    from tests.test_phase11 import ODT_MT
+
+    def doc(field: str, body: str = "Hello") -> bytes:
+        styles = (f'<?xml version="1.0" encoding="UTF-8"?><office:document-styles {NS}><office:styles/>'
+                  '<office:master-styles><style:master-page style:name="Default"><style:footer>'
+                  f'<text:p>Printed {field}</text:p></style:footer></style:master-page></office:master-styles>'
+                  '</office:document-styles>')
+        content = (f'<?xml version="1.0" encoding="UTF-8"?><office:document-content {NS}><office:body><office:text>'
+                   f'<text:p>{body}</text:p></office:text></office:body></office:document-content>')
+        return write_odf(ODT_MT, {"content.xml": content.encode(), "styles.xml": styles.encode()},
+                         ["content.xml", "styles.xml"])
+
+    def date(value: str, shown: str, fixed: bool = False) -> str:
+        return (f'<text:date style:data-style-name="D1" text:date-value="{value}"'
+                + (' text:fixed="true"' if fixed else "") + f">{shown}</text:date>")
+    p = find_plugin("a.odt")
+    a = doc(date("2026-12-02T10:00:01", "02/12/2026 10:00:01"))
+    b = doc(date("2026-12-04T10:42:13", "04/12/2026 10:42:13"))           # what a re-save does
+    assert p.diff(a, b, "a.odt").identical
+    out = ok(p.merge(a, doc(date("2026-12-04T10:42:13", "04/12/2026 10:42:13"), "Hello there"),
+                     doc(date("2026-12-04T10:42:19", "04/12/2026 10:42:19")), "a.odt"))
+    assert "Hello there" in p.textconv(out, "a.odt")
+    fixed_a = doc(date("2026-12-02", "02/12/2026", fixed=True))
+    fixed_b = doc(date("2026-12-04", "04/12/2026", fixed=True))
+    assert not p.diff(fixed_a, fixed_b, "a.odt").identical               # typed by someone: a change

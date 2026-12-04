@@ -69,6 +69,20 @@ def edit(data: bytes, which: str, mark: str, start: bool = False) -> bytes:
     return write_odf(parts["mimetype"].decode().strip(), parts, order)
 
 
+def first_difference(a: bytes, b: bytes) -> str:
+    """Where two saves of a file differ after save noise is removed (for the log)."""
+    from binarygit.formats.odf import doc_key, is_xml_part
+    oa, ob = OdfPackage(a), OdfPackage(b)
+    for part in sorted(set(oa.parts) & set(ob.parts)):
+        if not is_xml_part(part):
+            continue
+        ka, kb = doc_key(oa.doc(part).root), doc_key(ob.doc(part).root)
+        if ka != kb:
+            i = next((k for k, (x, y) in enumerate(zip(ka, kb, strict=False)) if x != y), min(len(ka), len(kb)))
+            return f"\n      {part} differs at {i}:\n      before: {ka[max(0, i - 150):i + 150]}\n      after:  {kb[max(0, i - 150):i + 150]}"
+    return ""
+
+
 def resave(data: bytes, kind: str) -> bytes:
     from binarygit.formats.excel.external import convert_with_libreoffice, find_soffice
     return convert_with_libreoffice(data, find_soffice(), "." + kind, target=kind)
@@ -102,9 +116,11 @@ def check(path: Path, do_resave: bool, lo: bool) -> tuple[str, str]:
         return "FAIL", "merged file lacks an edit"
     # self-diff of a LibreOffice re-save must be clean of style renumbering
     if do_resave:
-        fd = plugin.diff(data, resave(data, kind), path.name)
+        again = resave(data, kind)
+        fd = plugin.diff(data, again, path.name)
         if any(c.category == "format" for c in fd.changes):
-            return "FAIL", f"an unchanged re-save shows formatting changes: {fd.changes[0].description}"
+            return "FAIL", (f"an unchanged re-save shows formatting changes: {fd.changes[0].description}"
+                            f"{first_difference(data, again)}")
     words = ""
     if kind != "ods":
         o3, t3 = edit(data, "first", "OURSW ", start=True), edit(data, "first", " THEIRSW")

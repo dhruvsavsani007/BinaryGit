@@ -142,7 +142,7 @@
   "scripts": {
     "compile": "tsc -p .",
     "test": "tsc -p . && node --test out/test/links.test.js",
-    "package": "vsce package --no-dependencies --out ../dist/"
+    "package": "node -e \"require('fs').mkdirSync('../dist', {recursive: true})\" && vsce package --no-dependencies --out ../dist/"
   },
   "devDependencies": {
     "@types/node": "^20.11.0",
