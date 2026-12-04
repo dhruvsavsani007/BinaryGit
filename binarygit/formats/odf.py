@@ -92,15 +92,19 @@ def doc_key(root: XNode) -> str:
     others), the order of automatic styles and of manifest entries."""
     used = used_auto_styles(root)
 
-    def walk(n: XNode) -> str:
-        attrs = "".join(f' {k}="{v}"' for k, v in sorted(n.attrs.items()) if k not in NOISE_ATTRS)
+    def walk(n: XNode, in_default: bool = False) -> str:
+        # LibreOffice 24.2 writes the plain left-to-right direction of a default style on every
+        # second save only: style:writing-mode="lr-tb" there means the same as no value
+        attrs = "".join(f' {k}="{v}"' for k, v in sorted(n.attrs.items()) if k not in NOISE_ATTRS
+                        and not (in_default and k == "style:writing-mode" and v == "lr-tb"))
         kids = [c for c in n.kids() if c.kind == "el"]
         if n.tag == "office:automatic-styles":
             kids = sorted((c for c in kids if used is None or "style:name" not in c.attrs or c.attrs["style:name"] in used),
                           key=lambda c: c.attrs.get("style:name", ""))
         elif n.tag == "manifest:manifest":
             kids = sorted(kids, key=lambda c: c.attrs.get("manifest:full-path", ""))
-        inner = "".join(walk(c) + (c.tail or "").strip() for c in kids)
+        inside = in_default or n.tag == "style:default-style"
+        inner = "".join(walk(c, inside) + (c.tail or "").strip() for c in kids)
         text = "" if volatile(n) else (n.text or "").strip()
         return f"<{n.tag}{attrs}>{text}{inner}</{n.tag}>"
     return walk(root)
@@ -136,9 +140,36 @@ class OdfPackage:
                 return None
             d = parse(data, part)
             if has_auto_styles(part):
+                vertical_anchors(d.root)
                 canonical_auto_styles(d.root)
             self._docs[part] = d
         return self._docs[part]
+
+
+# LibreOffice swaps the two axes of a text box's anchor when it reads vertical
+# (top-to-bottom) text back: (center, top) is written as (right, middle) on the
+# next save and as (center, top) again on the one after.  Both are one anchor.
+_TO_H = {"top": "right", "middle": "center", "bottom": "left"}
+_TO_V = {v: k for k, v in _TO_H.items()}
+H_ALIGN, V_ALIGN = "draw:textarea-horizontal-align", "draw:textarea-vertical-align"
+
+
+def vertical_anchors(root: XNode) -> int:
+    """Write the text-area anchor of every style with vertical writing in one
+    form (the smaller of a pair and its swapped image); returns how many changed."""
+    changed = 0
+    for st in root.iter("style:style"):
+        props = [c for c in st.kids() if c.kind == "el" and c.tag.startswith("style:") and c.tag.endswith("-properties")]
+        if not any(p.attrs.get("style:writing-mode", "").startswith("tb") for p in props):
+            continue
+        for g in props:
+            h, v = g.attrs.get(H_ALIGN), g.attrs.get(V_ALIGN)
+            if h in _TO_V and v in _TO_H:
+                swapped = (_TO_H[v], _TO_V[h])
+                if swapped < (h, v):
+                    g.attrs[H_ALIGN], g.attrs[V_ALIGN] = swapped
+                    changed += 1
+    return changed
 
 
 def _style_ref(attr: str) -> bool:

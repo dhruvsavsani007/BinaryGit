@@ -291,3 +291,41 @@ def test_odf_unused_automatic_styles_and_manifest_order_are_save_noise():
     recoloured = with_parts(base, lambda parts: parts.__setitem__("content.xml", parts["content.xml"].replace(
         b'fo:font-weight="bold"', b'fo:font-weight="bold" fo:color="#ff0000"')))
     assert not p.diff(base, recoloured, "a.odt").identical
+
+
+def test_libreoffice_24_round_trip_flips_are_save_noise():
+    """LibreOffice 24.2 flips two things on every save of an unchanged file:
+    the anchor of vertical (top-to-bottom) text swaps its axes - (center, top)
+    <-> (right, middle) - and a default style's plain left-to-right writing
+    mode is written on every second save only.  Neither is a change; a real
+    anchor move, the same swap on horizontal text and another writing mode are."""
+    from binarygit.formats.odf import OdfPackage, doc_key, vertical_anchors, write_odf
+    from tests.test_phase11 import ODT_MT
+
+    def doc(h: str, v: str, mode: str = "tb-rl", default_wm: str | None = "lr-tb") -> bytes:
+        wm = f' style:writing-mode="{default_wm}"' if default_wm else ""
+        styles = (f'<?xml version="1.0" encoding="UTF-8"?><office:document-styles {NS} '
+                  'xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"><office:styles>'
+                  f'<style:default-style style:family="graphic"><style:paragraph-properties{wm}/></style:default-style>'
+                  '</office:styles><office:automatic-styles>'
+                  '<style:style style:name="Mpr1" style:family="presentation">'
+                  f'<style:graphic-properties draw:textarea-horizontal-align="{h}" draw:textarea-vertical-align="{v}"/>'
+                  f'<style:paragraph-properties style:writing-mode="{mode}"/></style:style></office:automatic-styles>'
+                  '<office:master-styles><style:master-page style:name="M"><draw:frame presentation:style-name="Mpr1" '
+                  'xmlns:presentation="urn:oasis:names:tc:opendocument:xmlns:presentation:1.0"/></style:master-page>'
+                  '</office:master-styles></office:document-styles>')
+        content = (f'<?xml version="1.0" encoding="UTF-8"?><office:document-content {NS}><office:body><office:text>'
+                   '<text:p>Hello</text:p></office:text></office:body></office:document-content>')
+        return write_odf(ODT_MT, {"content.xml": content.encode(), "styles.xml": styles.encode()},
+                         ["content.xml", "styles.xml"])
+
+    def key(data: bytes) -> str:
+        return doc_key(OdfPackage(data).doc("styles.xml").root)
+    p = find_plugin("a.odt")
+    assert key(doc("center", "top")) == key(doc("right", "middle"))                 # one vertical anchor
+    assert p.diff(doc("center", "top"), doc("right", "middle"), "a.odt").identical
+    assert key(doc("right", "top")) == key(doc("right", "top", default_wm=None))    # default lr-tb == none
+    assert key(doc("center", "top")) != key(doc("left", "bottom"))                  # really moved
+    assert key(doc("center", "top", "lr-tb")) != key(doc("right", "middle", "lr-tb"))  # horizontal text
+    assert key(doc("right", "top", default_wm="rl-tb")) != key(doc("right", "top", default_wm=None))
+    assert vertical_anchors(OdfPackage(doc("right", "middle")).doc("styles.xml").root) == 0   # already normalised on read
