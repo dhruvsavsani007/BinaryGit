@@ -97,10 +97,40 @@ def first_difference(a: bytes, b: bytes) -> str:
                 d = defs[name]
                 out.append(f"      {part}: automatic style {name} {label} ({'used' if name in used else 'unused'}): "
                            f"{d.tag} {dict(list(d.attrs.items())[:4])}")
+        # the same style (family + parent) changed between the saves: every attribute that differs
+        def ident(d):
+            return d.tag, d.attrs.get("style:family"), d.attrs.get("style:parent-style-name")
+        after_by = {}
+        for name in db.keys() - da.keys():
+            after_by.setdefault(ident(db[name]), []).append(db[name])
+        for name in sorted(da.keys() - db.keys())[:4]:
+            for other in after_by.get(ident(da[name]), [])[:1]:
+                out.append(f"      {part}: {name} -> {other.attrs.get('style:name')} changed:")
+                out += [f"        {line}" for line in _attr_diff(da[name], other)[:20]]
         i = next((k for k, (x, y) in enumerate(zip(ka, kb, strict=False)) if x != y), min(len(ka), len(kb)))
         out.append(f"      {part} differs at {i}:\n      before: {ka[max(0, i - 150):i + 150]}\n"
                    f"      after:  {kb[max(0, i - 150):i + 150]}")
     return ("\n" + "\n".join(out)) if out else ""
+
+
+def _attr_diff(a, b, path: str = "") -> list[str]:
+    """Attribute-level differences of two style definitions (children paired by tag, in order)."""
+    out = []
+    here = f"{path}/{a.tag}"
+    for k in sorted(set(a.attrs) | set(b.attrs)):
+        if k != "style:name" and a.attrs.get(k) != b.attrs.get(k):
+            out.append(f"{here} @{k}: {a.attrs.get(k)!r} -> {b.attrs.get(k)!r}")
+    if (a.text or "").strip() != (b.text or "").strip():
+        out.append(f"{here} text: {(a.text or '').strip()!r} -> {(b.text or '').strip()!r}")
+    ka = [c for c in a.kids() if c.kind == "el"]
+    kb = [c for c in b.kids() if c.kind == "el"]
+    for i in range(max(len(ka), len(kb))):
+        x, y = (ka[i] if i < len(ka) else None), (kb[i] if i < len(kb) else None)
+        if x is None or y is None or x.tag != y.tag:
+            out.append(f"{here} child {i}: {x.tag if x is not None else None} -> {y.tag if y is not None else None}")
+        else:
+            out += _attr_diff(x, y, here)
+    return out
 
 
 def resave(data: bytes, kind: str) -> bytes:
