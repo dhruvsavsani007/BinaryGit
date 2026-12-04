@@ -1,5 +1,5 @@
 ; BinaryGit Windows installer (Inno Setup 6).  Built by tools/build_installer.py:
-;   ISCC /DAppVersion=0.4.2 /DSourceDir=dist\binarygit /DOutputDir=dist packaging\binarygit.iss
+;   ISCC /DAppVersion=0.4.3 /DSourceDir=dist\binarygit /DOutputDir=dist packaging\binarygit.iss
 ;
 ; Installs the standalone build (no Python needed) for the current user, without
 ; administrator rights (an all-users install can be chosen in the first dialog).
